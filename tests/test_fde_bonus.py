@@ -1,19 +1,30 @@
 """Offline tests for the four FDE bonus workflows (no external API calls)."""
 from __future__ import annotations
 
+import base64
 import json
+import os
 import uuid
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import httpx
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, null, select
 
 from src.agent.auth import CUSTOMER_AUTH_TOKEN_HEADER
 from src.bonus.app import create_bonus_app
 from src.bonus.redteam import generate_attacks, main as redteam_main
-from src.bonus.transcription import TranscriptionResult
+from src.bonus.transcription import (
+    GeminiTranscriptionProvider,
+    Transcriber,
+    TranscriptionConfigurationError,
+    TranscriptionResult,
+    UnavailableTranscriber,
+    build_transcriber_from_environment,
+)
 from src.bonus.vision import VisionResult
 from src.db.models import AuditLog, Event, Order, Refund
 from src.db.session import write_tx
@@ -100,8 +111,17 @@ class _FakeVisionProvider:
 class _FakeBanglaTranscriber:
     name = "fake-bangla-stt"
     model = "fake-bn-v1"
+    available = True
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        text: str = "আমার অর্ডার ORD-2001 এর স্ট্যাটাস কী?",
+        language: str = "bn",
+        confident: bool = True,
+    ) -> None:
+        self.text = text
+        self.language = language
+        self.confident = confident
         self.calls = 0
 
     def transcribe(
@@ -113,12 +133,16 @@ class _FakeBanglaTranscriber:
         self.calls += 1
         return TranscriptionResult(
             status="transcribed",
-            text="আমার অর্ডার ORD-2001 এর স্ট্যাটাস কী?",
-            language="bn",
+            text=self.text,
+            language=self.language,
             provider=self.name,
             model=self.model,
-            confidence=0.93,
+            confidence=0.93 if self.confident else None,
             reason="fake_transcription",
+            cost_usd=0.000108,
+            cost_known=True,
+            pricing_version="fake-pricing-v1",
+            usage={"input_tokens": 1000, "output_tokens": 20, "total_tokens": 1020},
         )
 
 
@@ -279,8 +303,113 @@ def test_ops_dashboard_per_brand_metrics_cost_unknown_vs_zero_and_tenant_isolati
         r_page = client.get("/ops/dashboard")
         assert r_page.status_code == 200
         assert "Per-Brand Operations Dashboard" in r_page.text
+        assert "Failed refunds" in r_page.text
         assert client.get("/ops/evidence").status_code == 200
-        assert client.get("/ops/voice").status_code == 200
+        voice_page = client.get("/ops/voice")
+        assert voice_page.status_code == 200
+        assert "Start microphone recording" in voice_page.text
+        assert "Confirm transcript &amp; submit" in voice_page.text
+        assert 'id="transcript"' in voice_page.text
+
+
+def test_ops_dashboard_incurred_cost_failed_terminal_refund_and_excludes_none_provider(
+    sqlite_settings, tmp_path: Path
+):
+    settings = _operator_settings(sqlite_settings)
+    app = create_bonus_app(settings, bonus_store_root=tmp_path / "bonus_store")
+    with TestClient(app) as client:
+        with write_tx(app.state.session_factory) as session:
+            # Real LLM row with legacy 0.0 column but incurred_cost_usd recorded in decision_json
+            session.add(
+                AuditLog(
+                    tenant="aurora",
+                    actor_type="fallback_router",
+                    actor_id="deterministic_fallback:rule-router-v1",
+                    llm_provider="deterministic_fallback",
+                    llm_model="rule-router-v1",
+                    llm_cost_usd=0.0,
+                    latency_ms=100.0,
+                    decision_json={
+                        "action_status": "answered",
+                        "incurred_provider": "gemini",
+                        "incurred_cost_usd": 0.0012,
+                        "incurred_cost_known": True,
+                    },
+                )
+            )
+            # Non-LLM stale_superseded row with llm_provider="none" must NOT contaminate latency/volume
+            session.add(
+                AuditLog(
+                    tenant="aurora",
+                    actor_type="system",
+                    actor_id="sequence_guard",
+                    llm_provider="none",
+                    llm_model="none",
+                    llm_cost_usd=0.0,
+                    latency_ms=9999.0,
+                    decision_json={"action_status": "skipped"},
+                )
+            )
+            # Unverifiable paid attempt (incurred_cost_known=False) with legacy 0.0 column stays unknown
+            session.add(
+                AuditLog(
+                    tenant="bytekart",
+                    actor_type="fallback_router",
+                    actor_id="deterministic_fallback:rule-router-v1",
+                    llm_provider="deterministic_fallback",
+                    llm_model="rule-router-v1",
+                    llm_cost_usd=0.0,
+                    latency_ms=50.0,
+                    decision_json={
+                        "action_status": "answered",
+                        "incurred_provider": "gemini",
+                        "incurred_cost_usd": None,
+                        "incurred_cost_known": False,
+                    },
+                )
+            )
+            # FAILED_TERMINAL refund on greenleaf must count as a failure + critical alert
+            session.add(
+                Refund(
+                    tenant="greenleaf",
+                    order_id="ORD-2003",
+                    refund_kind="full",
+                    amount_bdt=1300,
+                    idempotency_key="ref:greenleaf:ORD-2003:dash-failed-terminal",
+                    reason="gateway_400_test",
+                    status="FAILED_TERMINAL",
+                    approval_required=False,
+                )
+            )
+
+        resp = client.get("/api/ops/dashboard", headers={"X-Approver-Token": OPS_TOKEN})
+        assert resp.status_code == 200, resp.text
+        brands = resp.json()["brands"]
+
+        aurora = brands["aurora"]
+        assert aurora["volume"] == 1
+        assert aurora["latency"] == {"avg_ms": 100.0, "p95_ms": 100.0, "max_ms": 100.0, "samples": 1}
+        assert aurora["cost"]["status"] == "known"
+        assert aurora["cost"]["total_usd"] == 0.0012
+        assert aurora["message_failures"] == 1
+        assert aurora["failed_refunds"] == 0
+        assert aurora["failures"] == 1
+
+        bytekart = brands["bytekart"]
+        assert bytekart["cost"]["status"] == "unknown"
+        assert bytekart["cost"]["total_usd"] is None
+        assert bytekart["cost"]["unknown_messages"] == 1
+
+        greenleaf = brands["greenleaf"]
+        assert greenleaf["volume"] == 0
+        assert greenleaf["message_failures"] == 0
+        assert greenleaf["failed_refunds"] == 1
+        assert greenleaf["failures"] == 1
+        assert greenleaf["failure_rate"] == 0.0
+        assert any(
+            a["code"] == "failed_terminal_refunds" and a["severity"] == "critical"
+            for a in greenleaf["alerts"]
+        )
 
 
 def test_vision_upload_validation_evidence_reference_manual_review_and_tenant_isolation(
@@ -572,11 +701,13 @@ def test_vision_low_confidence_and_provider_error_fall_back_to_manual_review(
         assert "provider_error" in (record["vision_reason"] or "")
 
 
-def test_voice_intake_unavailable_transcription_honest_manual_fallback(
+def test_voice_intake_unavailable_transcription_requires_manual_edit_and_confirmation(
     sqlite_settings, tmp_path: Path
 ):
     app = create_bonus_app(
-        sqlite_settings, bonus_store_root=tmp_path / "bonus_store"
+        sqlite_settings,
+        bonus_store_root=tmp_path / "bonus_store",
+        transcriber=UnavailableTranscriber("transcription_provider_not_configured"),
     )
     token = "voice-customer-token-aurora-001"
     wav = _wav_bytes()
@@ -598,6 +729,15 @@ def test_voice_intake_unavailable_transcription_honest_manual_fallback(
             "sent_at": "2026-12-21T10:30:00+06:00",
         }
         headers = {CUSTOMER_AUTH_TOKEN_HEADER: token}
+
+        caps = client.get("/api/voice/capabilities")
+        assert caps.status_code == 200
+        cap_data = caps.json()
+        assert cap_data["transcription_available"] is False
+        assert cap_data["transcription_provider"] == "unavailable"
+        assert cap_data["unavailable_reason"] == "transcription_provider_not_configured"
+        assert cap_data["confirmation_required"] is True
+        assert caps.json()["supported_languages"] == ["banglish", "bn", "en"]
 
         r_missing_auth = client.post(
             "/api/voice/intake",
@@ -632,19 +772,28 @@ def test_voice_intake_unavailable_transcription_honest_manual_fallback(
 
         r_unavailable = client.post(
             "/api/voice/intake",
-            data=base_data,
+            data={**base_data, "event_id": "voice-unavailable-1"},
             headers=headers,
             files={"audio": ("voice.wav", wav, "audio/wav")},
         )
         assert r_unavailable.status_code == 200, r_unavailable.text
         data = r_unavailable.json()
+        voice_id = data["voice_id"]
+        assert voice_id.startswith("voice_")
         assert data["status"] == "manual_text_required"
+        assert data["confirmation_required"] is True
+        assert data["confirmed"] is False
         assert data["transcription_status"] == "unavailable"
         assert data["transcription_provider"] == "unavailable"
+        assert data["transcription_cost_known"] is False
+        assert data["transcription_cost_usd"] is None
         assert data["transcript"] is None
+        assert data["transcript_editable"] is True
         assert data["manual_text_required"] is True
         assert data["language"] == "bn"
-        assert "লেখা হিসেবে" in data["reply"]
+        assert "ট্রান্সক্রিপ্ট" in data["message"]
+        assert "নিশ্চিত" in data["message"]
+        assert "reply" not in data
         assert data["audio_ref"]["content_type"] == "audio/wav"
         assert len(data["audio_ref"]["sha256"]) == 64
 
@@ -652,29 +801,64 @@ def test_voice_intake_unavailable_transcription_honest_manual_fallback(
         with sf() as session:
             assert session.execute(select(func.count(Event.id))).scalar_one() == 0
             assert session.execute(select(func.count(Refund.refund_id))).scalar_one() == 0
+            assert session.execute(select(func.count(AuditLog.audit_id))).scalar_one() == 0
         assert app.state.bonus_store.voice_manual_fallback_counts(["aurora"]) == {
             "aurora": 1
         }
 
-        # Manual text fallback exercises the normal authenticated agent workflow.
+        # Confirmation requires verified customer auth, matching phone/customer,
+        # non-empty transcript, and using an explicit separate endpoint.
+        confirm_url = "/api/voice/confirm"
+        confirm_payload = {
+            "voice_id": voice_id,
+            "tenant": "aurora",
+            "from": "+8801711000001",
+            "customer_id": customer_id,
+            "transcript": "   ",
+        }
+        assert client.post(confirm_url, json=confirm_payload, headers=headers).status_code == 400
+        assert client.post(confirm_url, json=confirm_payload).status_code == 401
+        assert (
+            client.post(
+                confirm_url,
+                json=confirm_payload,
+                headers={CUSTOMER_AUTH_TOKEN_HEADER: "wrong-token"},
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                confirm_url,
+                json={**confirm_payload, "from": "+8801799000019"},
+                headers=headers,
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                confirm_url,
+                json={**confirm_payload, "customer_id": "cus_wrong"},
+                headers=headers,
+            ).status_code
+            == 403
+        )
+
+        # Customer edits/enters the transcript manually and explicitly confirms.
+        manual_transcript = "Order ORD-2001 status ki?"
         r_manual = client.post(
-            "/api/voice/intake",
-            data={
-                **base_data,
-                "seq": "1",
-                "language": "banglish",
-                "manual_text": "Order ORD-2001 status ki?",
-                "event_id": "voice-manual-1",
-            },
+            confirm_url,
+            json={**confirm_payload, "transcript": manual_transcript},
             headers=headers,
-            files={"audio": ("voice.wav", wav, "audio/wav")},
         )
         assert r_manual.status_code == 200, r_manual.text
         manual = r_manual.json()
-        assert manual["voice_id"].startswith("voice_")
-        assert manual["transcription_status"] == "manual_text_fallback"
-        assert manual["transcription_provider"] == "manual_text"
-        assert manual["transcript"] == "Order ORD-2001 status ki?"
+        assert manual["voice_id"] == voice_id
+        assert manual["confirmed"] is True
+        assert manual["duplicate_confirmation"] is False
+        assert manual["transcript"] == manual_transcript
+        assert manual["transcript_edited"] is True
+        assert manual["transcription_status"] == "unavailable"
+        assert manual["transcription_provider"] == "unavailable"
         assert manual["action_status"] == "order_lookup"
         assert "ORD-2001" in manual["reply"]
 
@@ -682,12 +866,35 @@ def test_voice_intake_unavailable_transcription_honest_manual_fallback(
             assert session.execute(select(func.count(Event.id))).scalar_one() == 1
             assert session.execute(select(func.count(Refund.refund_id))).scalar_one() == 0
             audit = session.execute(
-                select(AuditLog).where(AuditLog.event_id == "voice-manual-1")
+                select(AuditLog).where(AuditLog.event_id == "voice-unavailable-1")
             ).scalar_one()
             assert audit.tenant == "aurora"
 
+        # Duplicate confirmation is idempotent and does not re-run the workflow.
+        r_dup = client.post(
+            confirm_url,
+            json={**confirm_payload, "transcript": "changed duplicate text"},
+            headers=headers,
+        )
+        assert r_dup.status_code == 200, r_dup.text
+        assert r_dup.json()["duplicate_confirmation"] is True
+        assert r_dup.json()["transcript"] == manual_transcript
+        with sf() as session:
+            assert session.execute(select(func.count(Event.id))).scalar_one() == 1
 
-def test_voice_intake_with_injected_bangla_transcriber(
+        assert app.state.bonus_store.voice_manual_fallback_counts(["aurora"]) == {}
+        bonus_audit = [
+            json.loads(line)
+            for line in (tmp_path / "bonus_store" / "bonus_audit.jsonl")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        ]
+        actions = [row["action"] for row in bonus_audit]
+        assert "voice_manual_text_required" in actions
+        assert "voice_confirmed_processed" in actions
+
+
+def test_voice_intake_with_injected_bangla_transcriber_requires_confirmation(
     sqlite_settings, tmp_path: Path
 ):
     transcriber = _FakeBanglaTranscriber()
@@ -706,6 +913,11 @@ def test_voice_intake_with_injected_bangla_transcriber(
             order_ids=["ORD-2001"],
             auth_token=token,
         )
+        caps = client.get("/api/voice/capabilities").json()
+        assert caps["transcription_available"] is True
+        assert caps["transcription_provider"] == "fake-bangla-stt"
+        assert caps["transcription_model"] == "fake-bn-v1"
+
         r = client.post(
             "/api/voice/intake",
             data={
@@ -722,16 +934,428 @@ def test_voice_intake_with_injected_bangla_transcriber(
         )
         assert r.status_code == 200, r.text
         data = r.json()
+        voice_id = data["voice_id"]
         assert transcriber.calls == 1
+        assert data["status"] == "pending_confirmation"
+        assert data["confirmation_required"] is True
+        assert data["confirmed"] is False
         assert data["transcription_status"] == "transcribed"
         assert data["transcription_provider"] == "fake-bangla-stt"
         assert data["transcription_language"] == "bn"
         assert data["transcription_confidence"] == 0.93
+        assert data["transcription_cost_usd"] == 0.000108
+        assert data["transcription_cost_known"] is True
+        assert data["transcription_cost_status"] == "actual"
+        assert data["transcription_pricing_version"] == "fake-pricing-v1"
         assert "ORD-2001" in data["transcript"]
-        assert data["action_status"] == "order_lookup"
-        assert "ORD-2001" in data["reply"]
+        assert "reply" not in data
+
+        # The real agent workflow has NOT run before confirmation.
         with sf() as session:
+            assert session.execute(select(func.count(Event.id))).scalar_one() == 0
             assert session.execute(select(func.count(Refund.refund_id))).scalar_one() == 0
+
+        # Customer edits the transcript and explicitly confirms it.
+        edited = "My order ORD-2001 status please"
+        r_confirm = client.post(
+            "/api/voice/confirm",
+            headers={CUSTOMER_AUTH_TOKEN_HEADER: token},
+            json={
+                "voice_id": voice_id,
+                "tenant": "aurora",
+                "from": "+8801711000001",
+                "customer_id": customer_id,
+                "transcript": edited,
+            },
+        )
+        assert r_confirm.status_code == 200, r_confirm.text
+        confirmed = r_confirm.json()
+        assert confirmed["confirmed"] is True
+        assert confirmed["transcript"] == edited
+        assert confirmed["transcript_edited"] is True
+        assert confirmed["transcription_provider"] == "fake-bangla-stt"
+        assert confirmed["transcription_cost_usd"] == 0.000108
+        assert confirmed["transcription_cost_known"] is True
+        assert confirmed["action_status"] == "order_lookup"
+        assert "ORD-2001" in confirmed["reply"]
+
+        with sf() as session:
+            assert session.execute(select(func.count(Event.id))).scalar_one() == 1
+            assert session.execute(select(func.count(Refund.refund_id))).scalar_one() == 0
+            audit = session.execute(
+                select(AuditLog).where(AuditLog.event_id == "voice-fake-stt-1")
+            ).scalar_one()
+            assert audit.tenant == "aurora"
+
+        stored = app.state.bonus_store.get_voice("aurora", voice_id)
+        assert stored is not None
+        assert stored["status"] == "processed"
+        assert stored["transcript"] == edited
+        assert stored["transcription_provider"] == "fake-bangla-stt"
+        assert stored["transcription_cost_known"] is True
+
+
+def test_voice_unconfirmed_transcription_never_mutates_business_entities(
+    sqlite_settings, tmp_path: Path
+):
+    transcriber = _FakeBanglaTranscriber(
+        text="Amar saree ta te ekta chhera ache, taka ferot chai. ORD-2001"
+    )
+    app = create_bonus_app(
+        sqlite_settings,
+        bonus_store_root=tmp_path / "bonus_store",
+        transcriber=transcriber,
+    )
+    token = "voice-customer-token-aurora-003"
+    with TestClient(app) as client:
+        sf = app.state.session_factory
+        customer_id = seed_verified_customer(
+            sf,
+            tenant="aurora",
+            phone_normalized="+8801711000001",
+            order_ids=["ORD-2001"],
+            auth_token=token,
+        )
+        r = client.post(
+            "/api/voice/intake",
+            data={
+                "tenant": "aurora",
+                "from": "+8801711000001",
+                "customer_id": customer_id,
+                "seq": "1",
+                "language": "bn",
+                "event_id": "voice-refund-1",
+            },
+            headers={CUSTOMER_AUTH_TOKEN_HEADER: token},
+            files={"audio": ("refund-request.wav", _wav_bytes(), "audio/wav")},
+        )
+        assert r.status_code == 200, r.text
+        data = r.json()
+        assert data["status"] == "pending_confirmation"
+        assert "ferot" in (data["transcript"] or "").lower()
+        with sf() as session:
+            assert session.execute(select(func.count(Event.id))).scalar_one() == 0
+            assert session.execute(select(func.count(Refund.refund_id))).scalar_one() == 0
+        with sf() as session:
+            order = session.get(Order, ("aurora", "ORD-2001"))
+            before = (order.status, order.shipping_address, order.refunded_bdt, order.version)
+
+        r_confirm = client.post(
+            "/api/voice/confirm",
+            headers={CUSTOMER_AUTH_TOKEN_HEADER: token},
+            json={
+                "voice_id": data["voice_id"],
+                "tenant": "aurora",
+                "from": "+8801711000001",
+                "customer_id": customer_id,
+                "transcript": data["transcript"],
+            },
+        )
+        assert r_confirm.status_code == 200, r_confirm.text
+        confirmed = r_confirm.json()
+        assert confirmed["action_status"] == "refund_pending_approval"
+        with sf() as session:
+            order = session.get(Order, ("aurora", "ORD-2001"))
+            after = (order.status, order.shipping_address, order.refunded_bdt, order.version)
+            refund = session.execute(select(Refund)).scalar_one()
+            assert refund.status == "PENDING_APPROVAL"
+            assert refund.tenant == "aurora"
+            assert refund.order_id == "ORD-2001"
+        # Order mutation happened only through normal agent/policy workflow after
+        # explicit transcript confirmation; refund still awaits approval.
+        assert after[1] == before[1]
+
+
+def _gemini_mock_transport(captured: list[httpx.Request], *, text: str) -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        assert request.method == "POST"
+        assert "models/gemini-2.5-flash-lite:generateContent" in str(request.url)
+        assert request.headers.get("x-goog-api-key") == "test-gemini-key"
+        payload = json.loads(request.content.decode("utf-8"))
+        parts = payload["contents"][0]["parts"]
+        assert "untrusted data" in parts[0]["text"]
+        inline = parts[1]["inlineData"]
+        assert inline["mimeType"] == "audio/wav"
+        assert base64.b64decode(inline["data"]).startswith(b"RIFF")
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [{"content": {"parts": [{"text": text}]}}],
+                "usageMetadata": {
+                    "promptTokenCount": 1000,
+                    "candidatesTokenCount": 20,
+                    "totalTokenCount": 1020,
+                },
+            },
+        )
+
+    return httpx.MockTransport(handler)
+
+
+def _mock_gemini_provider(
+    transport: httpx.MockTransport, *, paid_opt_in: bool = True
+) -> GeminiTranscriptionProvider:
+    return GeminiTranscriptionProvider(
+        api_key="test-gemini-key",
+        model="gemini-2.5-flash-lite",
+        timeout_seconds=3.0,
+        paid_opt_in=paid_opt_in,
+        pricing={
+            "gemini-2.5-flash-lite": {
+                "input_usd_per_million_tokens": 0.10,
+                "output_usd_per_million_tokens": 0.40,
+            }
+        },
+        pricing_version="test-pricing-v1",
+        transport=transport,
+        max_audio_bytes=1024 * 1024,
+    )
+
+
+def test_gemini_transcription_provider_mocked_http_success_cost_and_confirmation(
+    sqlite_settings, tmp_path: Path
+):
+    captured: list[httpx.Request] = []
+    transcript_text = "আমার অর্ডার ORD-2001 এর স্ট্যাটাস কী?"
+    provider = _mock_gemini_provider(
+        _gemini_mock_transport(captured, text=transcript_text)
+    )
+    wav_path = tmp_path / "sample.wav"
+    wav_path.write_bytes(_wav_bytes())
+    direct = provider.transcribe(wav_path, "audio/wav", "banglish")
+    assert direct.status == "transcribed"
+    assert direct.text == transcript_text
+    assert direct.language == "banglish"
+    assert direct.provider == "gemini"
+    assert direct.model == "gemini-2.5-flash-lite"
+    assert direct.cost_known is True
+    assert direct.cost_usd == pytest.approx(0.000108)
+    assert direct.pricing_version == "test-pricing-v1"
+    assert direct.usage == {
+        "input_tokens": 1000,
+        "output_tokens": 20,
+        "total_tokens": 1020,
+    }
+    assert len(captured) == 1
+
+    app = create_bonus_app(
+        sqlite_settings,
+        bonus_store_root=tmp_path / "bonus_store",
+        transcriber=provider,
+    )
+    token = "voice-customer-token-aurora-gemini-001"
+    with TestClient(app) as client:
+        sf = app.state.session_factory
+        customer_id = seed_verified_customer(
+            sf,
+            tenant="aurora",
+            phone_normalized="+8801711000001",
+            order_ids=["ORD-2001"],
+            auth_token=token,
+        )
+        caps = client.get("/api/voice/capabilities").json()
+        assert caps["transcription_available"] is True
+        assert caps["transcription_provider"] == "gemini"
+        assert caps["transcription_model"] == "gemini-2.5-flash-lite"
+
+        r_intake = client.post(
+            "/api/voice/intake",
+            data={
+                "tenant": "aurora",
+                "from": "+8801711000001",
+                "customer_id": customer_id,
+                "seq": "1",
+                "language": "banglish",
+                "event_id": "voice-gemini-mock-1",
+            },
+            headers={CUSTOMER_AUTH_TOKEN_HEADER: token},
+            files={"audio": ("bangla.wav", _wav_bytes(), "audio/wav")},
+        )
+        assert r_intake.status_code == 200, r_intake.text
+        intake = r_intake.json()
+        assert intake["status"] == "pending_confirmation"
+        assert intake["transcription_status"] == "transcribed"
+        assert intake["transcription_provider"] == "gemini"
+        assert intake["transcription_model"] == "gemini-2.5-flash-lite"
+        assert intake["transcription_language"] == "banglish"
+        assert intake["transcription_cost_usd"] == pytest.approx(0.000108)
+        assert intake["transcription_cost_known"] is True
+        assert intake["transcription_cost_status"] == "actual"
+        assert intake["transcription_pricing_version"] == "test-pricing-v1"
+        assert intake["transcript"] == transcript_text
+        with sf() as session:
+            assert session.execute(select(func.count(Event.id))).scalar_one() == 0
+            assert session.execute(select(func.count(Refund.refund_id))).scalar_one() == 0
+
+        r_confirm = client.post(
+            "/api/voice/confirm",
+            headers={CUSTOMER_AUTH_TOKEN_HEADER: token},
+            json={
+                "voice_id": intake["voice_id"],
+                "tenant": "aurora",
+                "from": "+8801711000001",
+                "customer_id": customer_id,
+                "transcript": "Order ORD-2001 status ki?",
+            },
+        )
+        assert r_confirm.status_code == 200, r_confirm.text
+        confirmed = r_confirm.json()
+        assert confirmed["action_status"] == "order_lookup"
+        assert confirmed["transcript"] == "Order ORD-2001 status ki?"
+        assert confirmed["transcript_edited"] is True
+        assert confirmed["transcription_cost_known"] is True
+        assert confirmed["transcription_pricing_version"] == "test-pricing-v1"
+        with sf() as session:
+            assert session.execute(select(func.count(Event.id))).scalar_one() == 1
+            audit = session.execute(
+                select(AuditLog).where(AuditLog.event_id == "voice-gemini-mock-1")
+            ).scalar_one()
+            assert audit.tenant == "aurora"
+
+
+def test_gemini_transcription_provider_timeout_http_error_and_opt_in_validation(
+    tmp_path: Path,
+):
+    wav_path = tmp_path / "sample.wav"
+    wav_path.write_bytes(_wav_bytes())
+
+    def timeout_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("timed out", request=request)
+
+    p_timeout = _mock_gemini_provider(httpx.MockTransport(timeout_handler))
+    res = p_timeout.transcribe(wav_path, "audio/wav", "bn")
+    assert res.status == "failed"
+    assert res.text is None
+    assert res.reason == "provider_timeout"
+    assert res.cost_known is False
+    assert res.cost_usd is None
+
+    def error_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, json={"error": {"message": "raw provider secret detail"}})
+
+    p_error = _mock_gemini_provider(httpx.MockTransport(error_handler))
+    res = p_error.transcribe(wav_path, "audio/wav", "bn")
+    assert res.status == "failed"
+    assert res.reason == "provider_http_401"
+    assert "raw provider secret detail" not in res.reason
+
+    def bad_json_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=b"not-json", headers={"content-type": "application/json"})
+
+    res = _mock_gemini_provider(httpx.MockTransport(bad_json_handler)).transcribe(
+        wav_path, "audio/wav", "bn"
+    )
+    assert res.status == "failed"
+    assert res.reason == "provider_invalid_json"
+
+    def empty_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, json={"candidates": [{"content": {"parts": [{"text": "   "}]}}]}
+        )
+
+    res = _mock_gemini_provider(httpx.MockTransport(empty_handler)).transcribe(
+        wav_path, "audio/wav", "bn"
+    )
+    assert res.status == "failed"
+    assert res.reason == "empty_transcript"
+
+    p_not_opted = _mock_gemini_provider(
+        httpx.MockTransport(empty_handler), paid_opt_in=False
+    )
+    with pytest.raises(TranscriptionConfigurationError) as exc:
+        p_not_opted.transcribe(wav_path, "audio/wav", "bn")
+    assert exc.value.code == "transcription_provider_opt_in_required"
+
+    with pytest.raises(TranscriptionConfigurationError) as exc:
+        GeminiTranscriptionProvider(
+            api_key="",
+            model="gemini-2.5-flash-lite",
+            paid_opt_in=True,
+        )
+    assert exc.value.code == "transcription_api_key_missing"
+
+    with pytest.raises(TranscriptionConfigurationError) as exc:
+        GeminiTranscriptionProvider(
+            api_key="test-key",
+            model="gemini-2.5-flash-lite",
+            timeout_seconds=0,
+            paid_opt_in=True,
+        )
+    assert exc.value.code == "transcription_timeout_invalid"
+
+
+def test_transcriber_factory_requires_explicit_opt_in_and_valid_key(
+    monkeypatch, sqlite_settings
+):
+    for name in (
+        "VOICE_TRANSCRIPTION_PROVIDER",
+        "VOICE_TRANSCRIPTION_OPT_IN",
+        "VOICE_TRANSCRIPTION_API_KEY",
+        "VOICE_TRANSCRIPTION_MODEL",
+        "VOICE_TRANSCRIPTION_TIMEOUT_SECONDS",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    settings = replace(
+        sqlite_settings,
+        gemini_api_key="",
+        gemini_model="gemini-2.5-flash-lite",
+        llm_paid_provider_opt_in=False,
+        llm_model_pricing={
+            "gemini-2.5-flash-lite": {
+                "input_usd_per_million_tokens": 0.10,
+                "output_usd_per_million_tokens": 0.40,
+            }
+        },
+        llm_pricing_version="test-pricing-v1",
+    )
+    built = build_transcriber_from_environment(settings)
+    assert isinstance(built, UnavailableTranscriber)
+    assert built.reason == "transcription_provider_opt_in_required"
+
+    settings_opt_in = replace(settings, llm_paid_provider_opt_in=True)
+    built = build_transcriber_from_environment(settings_opt_in)
+    assert isinstance(built, UnavailableTranscriber)
+    assert built.reason == "transcription_api_key_missing"
+
+    settings_key = replace(settings_opt_in, gemini_api_key="settings-test-key")
+    built = build_transcriber_from_environment(settings_key)
+    assert isinstance(built, GeminiTranscriptionProvider)
+    assert built.available is True
+    assert built.paid_opt_in is True
+    assert built.api_key == "settings-test-key"
+    assert built.timeout_seconds == settings.llm_timeout_seconds
+    assert built.pricing_version == "test-pricing-v1"
+
+    # Dedicated explicit opt-in + env key works even when shared LLM opt-in is off.
+    monkeypatch.setenv("VOICE_TRANSCRIPTION_OPT_IN", "true")
+    monkeypatch.setenv("VOICE_TRANSCRIPTION_API_KEY", "env-test-key")
+    monkeypatch.setenv("VOICE_TRANSCRIPTION_TIMEOUT_SECONDS", "4.5")
+    built = build_transcriber_from_environment(settings)
+    assert isinstance(built, GeminiTranscriptionProvider)
+    assert built.api_key == "env-test-key"
+    assert built.timeout_seconds == 4.5
+
+    monkeypatch.setenv("VOICE_TRANSCRIPTION_TIMEOUT_SECONDS", "nope")
+    built = build_transcriber_from_environment(settings)
+    assert isinstance(built, UnavailableTranscriber)
+    assert built.reason == "transcription_timeout_invalid"
+
+    monkeypatch.setenv("VOICE_TRANSCRIPTION_TIMEOUT_SECONDS", "0")
+    built = build_transcriber_from_environment(settings)
+    assert isinstance(built, UnavailableTranscriber)
+    assert built.reason == "transcription_timeout_invalid"
+
+    monkeypatch.setenv("VOICE_TRANSCRIPTION_TIMEOUT_SECONDS", "2")
+    monkeypatch.setenv("VOICE_TRANSCRIPTION_PROVIDER", "openai")
+    built = build_transcriber_from_environment(settings)
+    assert isinstance(built, UnavailableTranscriber)
+    assert built.reason == "unsupported_transcription_provider"
+
+    monkeypatch.setenv("VOICE_TRANSCRIPTION_PROVIDER", "disabled")
+    built = build_transcriber_from_environment(settings)
+    assert isinstance(built, UnavailableTranscriber)
+    assert built.reason == "transcription_provider_disabled"
 
 
 def test_redteam_generator_is_reproducible_and_covers_required_categories():

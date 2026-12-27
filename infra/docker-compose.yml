@@ -1,0 +1,53 @@
+# Local/CI production-parity stack: FastAPI + unmodified mock_payments.py (via supervisor)
+# + persistent PostgreSQL + persistent /app/bonus_data volume.
+# Run: docker compose -f infra/docker-compose.yml up --build
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: retailops
+      POSTGRES_USER: retailops
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local_compose_only_change_me}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U retailops -d retailops"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  app:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    environment:
+      APP_ENV: development
+      DATABASE_URL: postgresql+psycopg://retailops:${POSTGRES_PASSWORD:-local_compose_only_change_me}@postgres:5432/retailops
+      PORT: "8000"
+      PAYMENTS_INTERNAL_PORT: "9000"
+      PAYMENTS_BASE_URL: http://127.0.0.1:9000
+      PAYMENTS_HTTP_TIMEOUT_SECONDS: "15.0"
+      BONUS_STORAGE_ROOT: /app/bonus_data
+      ENABLE_BACKGROUND_WORKER: "true"
+      RECOVERY_INTERVAL_SECONDS: "2.0"
+      REFUND_LEASE_SECONDS: "30"
+      LLM_MODE: deterministic
+      LLM_PAID_PROVIDER_OPT_IN: "false"
+    volumes:
+      - bonus_data:/app/bonus_data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  bonus_data:

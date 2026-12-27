@@ -17,7 +17,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from src.agent.auth import (
@@ -41,7 +41,13 @@ from src.bonus.media import (
     validate_image_upload,
 )
 from src.bonus.storage import BonusStore
-from src.bonus.transcription import Transcriber, TranscriptionResult, UnavailableTranscriber
+from src.bonus.transcription import (
+    Transcriber,
+    TranscriptionConfigurationError,
+    TranscriptionResult,
+    UnavailableTranscriber,
+    build_transcriber_from_environment,
+)
 from src.bonus.vision import UnavailableVisionProvider, VisionProvider, VisionResult
 
 
@@ -92,6 +98,16 @@ class EvidenceReviewRequest(BaseModel):
     reason: str = Field(min_length=1, max_length=500)
 
 
+class VoiceConfirmRequest(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    voice_id: str = Field(min_length=1, max_length=128)
+    tenant: str = Field(min_length=1, max_length=64)
+    from_phone: str = Field(alias="from", min_length=1, max_length=64)
+    customer_id: str = Field(min_length=1, max_length=128)
+    transcript: str = Field(min_length=1, max_length=4000)
+
+
 def create_bonus_router(
     *,
     settings: Settings,
@@ -107,7 +123,7 @@ def create_bonus_router(
     router = APIRouter()
     approver_dep = build_approver_dependency(lambda: settings)
     vision = vision_provider or UnavailableVisionProvider()
-    stt = transcriber or UnavailableTranscriber()
+    stt = transcriber if transcriber is not None else build_transcriber_from_environment(settings)
     if not 0.0 <= float(vision_threshold) <= 1.0:
         raise ValueError("vision_threshold must be between 0 and 1")
 
@@ -167,7 +183,7 @@ def create_bonus_router(
         customer_id: str,
         token: str,
         sender_phone: str,
-    ) -> tuple[str, str]:
+    ) -> tuple[str, str, str]:
         tenant_n = str(tenant or "").strip().lower()
         customer = str(customer_id or "").strip()
         raw_token = str(token or "").strip()
@@ -194,7 +210,7 @@ def create_bonus_router(
             ).scalar_one_or_none()
             if contact is None:
                 raise HTTPException(status_code=403, detail="Verified phone does not match customer")
-        return tenant_n, customer
+        return tenant_n, customer, normalized
 
     def _mint_authorization(payload: dict[str, Any], tenant: str, customer_token: str):
         raw_body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
@@ -478,7 +494,45 @@ def create_bonus_router(
     def ops_voice_page() -> HTMLResponse:
         return HTMLResponse((TEMPLATES_DIR / "voice_intake.html").read_text(encoding="utf-8"))
 
-    # --- Bangla voice intake with transcription-unavailable fallback -----
+    @router.get("/api/voice/capabilities")
+    def voice_capabilities() -> dict[str, Any]:
+        available = bool(getattr(stt, "available", False)) and not isinstance(
+            stt, UnavailableTranscriber
+        )
+        reason = None if available else str(
+            getattr(stt, "reason", "transcription_provider_not_configured")
+        )
+        if available:
+            message = (
+                "Automatic transcription is configured. Audio is sent to the provider "
+                "only after you click Upload & transcribe. No business action occurs "
+                "until you review/edit and confirm the transcript."
+            )
+        else:
+            message = (
+                "Automatic transcription is unavailable. You can still record or upload "
+                "audio, enter/edit the transcript manually, review it, and confirm before "
+                "any workflow submission. No action occurs before confirmation."
+            )
+        return {
+            "transcription_available": available,
+            "transcription_provider": str(getattr(stt, "name", "unavailable")),
+            "transcription_model": getattr(stt, "model", None),
+            "unavailable_reason": reason,
+            "supported_languages": sorted(_ALLOWED_LANGUAGES),
+            "accepted_audio_formats": [
+                "audio/wav",
+                "audio/ogg",
+                "audio/mpeg",
+                "audio/webm",
+                "audio/mp4",
+            ],
+            "max_audio_bytes": int(max_audio_bytes),
+            "confirmation_required": True,
+            "message": message,
+        }
+
+    # --- Bangla voice intake: transcribe -> edit/review -> confirm ----------
 
     @router.post("/api/voice/intake")
     async def voice_intake(
@@ -499,7 +553,7 @@ def create_bonus_router(
             raise HTTPException(status_code=400, detail="language must be bn, banglish, or en")
         if int(seq) < 1:
             raise HTTPException(status_code=400, detail="seq must be >= 1")
-        tenant_n, customer_n = _verify_customer_for_voice(
+        tenant_n, customer_n, normalized_phone = _verify_customer_for_voice(
             tenant=tenant,
             customer_id=customer_id,
             token=str(x_customer_auth_token or ""),
@@ -521,6 +575,12 @@ def create_bonus_router(
             raise HTTPException(status_code=400, detail=str(exc))
 
         event_id_n = str(event_id or "").strip() or f"voice_{secrets.token_hex(12)}"
+        sent_at_n = str(sent_at or "").strip() or _now_iso()
+        external_thread_n = (
+            str(external_thread_id).strip()
+            if external_thread_id and str(external_thread_id).strip()
+            else None
+        )
         manual = str(manual_text or "").strip()
         record = store.create_voice(
             tenant=tenant_n,
@@ -535,12 +595,23 @@ def create_bonus_router(
                 "status": "received",
                 "event_id": event_id_n,
                 "seq": int(seq),
+                "from_phone": str(from_phone),
+                "sender_phone_normalized": normalized_phone,
+                "sent_at": sent_at_n,
+                "external_thread_id": external_thread_n,
                 "transcription_status": "pending",
                 "transcription_provider": None,
                 "transcription_model": None,
                 "transcription_language": None,
                 "transcription_confidence": None,
                 "transcription_reason": None,
+                "transcription_cost_usd": None,
+                "transcription_cost_known": False,
+                "transcription_cost_status": "unknown",
+                "transcription_pricing_version": None,
+                "transcription_usage": None,
+                "transcript": None,
+                "transcript_source": None,
                 "transcript_sha256": None,
                 "transcript_length": None,
                 "manual_text_supplied": bool(manual),
@@ -557,18 +628,34 @@ def create_bonus_router(
         transcription_language: str | None
         transcription_confidence: float | None
         transcription_reason: str | None
+        tx_cost_usd: float | None = None
+        tx_cost_known = False
+        tx_cost_status = "unknown"
+        tx_pricing_version: str | None = None
+        tx_usage: dict[str, Any] | None = None
 
         if manual:
             transcript_text = manual[:4000]
-            transcription_status = "manual_text_fallback"
+            transcription_status = "manual_text_draft"
             transcription_provider = "manual_text"
             transcription_model = None
             transcription_language = lang
             transcription_confidence = None
-            transcription_reason = "provider_not_called_manual_text_supplied"
+            transcription_reason = "manual_text_supplied_for_review"
         else:
             try:
                 result = stt.transcribe(audio_path, media.content_type, lang)
+            except TranscriptionConfigurationError as exc:
+                result = TranscriptionResult(
+                    status="failed",
+                    text=None,
+                    language=None,
+                    provider=str(getattr(stt, "name", "unknown")),
+                    model=getattr(stt, "model", None),
+                    confidence=None,
+                    reason=exc.code,
+                    cost_known=False,
+                )
             except Exception as exc:
                 result = TranscriptionResult(
                     status="failed",
@@ -578,6 +665,7 @@ def create_bonus_router(
                     model=getattr(stt, "model", None),
                     confidence=None,
                     reason=_safe_reason(exc),
+                    cost_known=False,
                 )
             if not isinstance(result, TranscriptionResult):
                 result = TranscriptionResult(
@@ -588,13 +676,21 @@ def create_bonus_router(
                     model=getattr(stt, "model", None),
                     confidence=None,
                     reason="invalid_provider_result",
+                    cost_known=False,
                 )
             transcription_status = result.status
             transcription_provider = result.provider
             transcription_model = result.model
-            transcription_language = result.language if result.language in _ALLOWED_LANGUAGES else lang
+            transcription_language = (
+                result.language if result.language in _ALLOWED_LANGUAGES else lang
+            )
             transcription_confidence = result.confidence
             transcription_reason = result.reason
+            tx_cost_usd = result.cost_usd
+            tx_cost_known = bool(result.cost_known and result.cost_usd is not None)
+            tx_cost_status = "actual" if tx_cost_known else "unknown"
+            tx_pricing_version = result.pricing_version
+            tx_usage = result.usage
             if result.status == "transcribed" and isinstance(result.text, str) and result.text.strip():
                 transcript_text = result.text.strip()[:4000]
             else:
@@ -603,126 +699,283 @@ def create_bonus_router(
                     transcription_reason = "empty_transcript"
                 transcript_text = None
 
+        status = "pending_confirmation" if transcript_text is not None else "manual_text_required"
+        transcript_sha = (
+            hashlib.sha256(transcript_text.encode("utf-8")).hexdigest()
+            if transcript_text is not None
+            else None
+        )
         record.update(
             {
+                "status": status,
                 "transcription_status": transcription_status,
                 "transcription_provider": transcription_provider,
                 "transcription_model": transcription_model,
                 "transcription_language": transcription_language,
                 "transcription_confidence": transcription_confidence,
                 "transcription_reason": transcription_reason,
-            }
-        )
-
-        if transcript_text is None:
-            record.update({"status": "manual_text_required"})
-            store.update_voice(tenant_n, record)
-            store.append_audit(
-                {
-                    "action": "voice_manual_text_required",
-                    "tenant": tenant_n,
-                    "voice_id": record["voice_id"],
-                    "customer_id": customer_n,
-                    "transcription_status": transcription_status,
-                    "transcription_provider": transcription_provider,
-                    "reason": transcription_reason,
-                }
-            )
-            reply = _msg(
-                lang,
-                (
-                    "Your voice message could not be transcribed right now. No automatic action was taken. "
-                    "Please resend the same request as text."
-                    if transcription_status == "unavailable"
-                    else "Your voice message could not be transcribed. No automatic action was taken. "
-                    "Please resend the same request as text."
+                "transcription_cost_usd": tx_cost_usd,
+                "transcription_cost_known": tx_cost_known,
+                "transcription_cost_status": tx_cost_status,
+                "transcription_pricing_version": tx_pricing_version,
+                "transcription_usage": tx_usage,
+                "transcript": transcript_text,
+                "transcript_source": (
+                    "manual_draft"
+                    if manual
+                    else ("provider" if transcription_status == "transcribed" else None)
                 ),
-                (
-                    "আপনার ভয়েস মেসেজটি স্বয়ংক্রিয়ভাবে ট্রান্সক্রাইব করা যায়নি, তাই কোনো পদক্ষেপ নেওয়া হয়নি। "
-                    "অনুগ্রহ করে একই অনুরোধটি লেখা হিসেবে পাঠান।"
-                ),
-                (
-                    "Apnar voice message auto transcribe kora jayni, tai kono action neya hoyni. "
-                    "Doya kore same request ta text hisebe pathan."
-                ),
-            )
-            return {
-                "voice_id": record["voice_id"],
-                "status": "manual_text_required",
-                "transcription_status": transcription_status,
-                "transcription_provider": transcription_provider,
-                "transcription_model": transcription_model,
-                "transcription_language": transcription_language,
-                "transcription_confidence": transcription_confidence,
-                "transcription_reason": transcription_reason,
-                "transcript": None,
-                "manual_text_required": True,
-                "language": lang,
-                "reply": reply,
-                "audio_ref": {
-                    "content_type": record["content_type"],
-                    "size_bytes": record["size_bytes"],
-                    "sha256": record["sha256"],
-                },
-            }
-
-        payload: dict[str, Any] = {
-            "event_id": event_id_n,
-            "tenant": tenant_n,
-            "from": from_phone,
-            "seq": int(seq),
-            "sent_at": str(sent_at or _now_iso()),
-            "text": transcript_text,
-            "verified_customer_id": customer_n,
-        }
-        if external_thread_id:
-            payload["external_thread_id"] = str(external_thread_id)
-        customer_token = str(x_customer_auth_token or "")
-        authorization = _mint_authorization(payload, tenant_n, customer_token)
-        code, body = agent_svc.handle_webhook(
-            payload,
-            external_channel="webhook",
-            customer_auth_token=customer_token,
-            authorization=authorization,
-        )
-        record.update(
-            {
-                "status": "processed" if code == 200 else "rejected",
-                "agent_status_code": int(code),
-                "agent_action_status": body.get("action_status") if isinstance(body, dict) else None,
-                "transcript_sha256": hashlib.sha256(transcript_text.encode("utf-8")).hexdigest(),
-                "transcript_length": len(transcript_text),
+                "transcript_sha256": transcript_sha,
+                "transcript_length": len(transcript_text) if transcript_text is not None else None,
             }
         )
         store.update_voice(tenant_n, record)
         store.append_audit(
             {
-                "action": "voice_processed",
+                "action": (
+                    "voice_transcription_ready"
+                    if transcript_text is not None
+                    else "voice_manual_text_required"
+                ),
                 "tenant": tenant_n,
                 "voice_id": record["voice_id"],
                 "customer_id": customer_n,
                 "event_id": event_id_n,
                 "transcription_status": transcription_status,
                 "transcription_provider": transcription_provider,
-                "agent_status_code": code,
-                "agent_action_status": record["agent_action_status"],
+                "transcription_model": transcription_model,
+                "transcription_cost_usd": tx_cost_usd,
+                "transcription_cost_known": tx_cost_known,
+                "transcription_pricing_version": tx_pricing_version,
+                "reason": transcription_reason,
             }
         )
+
+        if transcript_text is None:
+            message = _msg(
+                lang,
+                "Automatic transcription is unavailable for this request. No action was taken. "
+                "Enter or edit the transcript manually, review it, and confirm to submit.",
+                "এই অনুরোধের জন্য স্বয়ংক্রিয় ট্রান্সক্রিপশন উপলব্ধ নয়। কোনো পদক্ষেপ নেওয়া হয়নি। "
+                "অনুগ্রহ করে ট্রান্সক্রিপ্টটি নিজে লিখুন বা সম্পাদনা করুন, যাচাই করুন এবং জমা দিতে নিশ্চিত করুন।",
+                "Ei request er jonno automatic transcription unavailable. Kono action neya hoyni. "
+                "Transcript ta manually likhun ba edit korun, review korun, tarpor confirm kore submit korun.",
+            )
+        else:
+            message = _msg(
+                lang,
+                "Transcript ready. Review or edit it, then confirm to submit.",
+                "ট্রান্সক্রিপ্ট প্রস্তুত। যাচাই বা সম্পাদনা করুন, তারপর জমা দিতে নিশ্চিত করুন।",
+                "Transcript ready. Review ba edit korun, tarpor confirm kore submit korun.",
+            )
+        return {
+            "voice_id": record["voice_id"],
+            "status": status,
+            "confirmation_required": True,
+            "confirmed": False,
+            "transcription_status": transcription_status,
+            "transcription_provider": transcription_provider,
+            "transcription_model": transcription_model,
+            "transcription_language": transcription_language,
+            "transcription_confidence": transcription_confidence,
+            "transcription_reason": transcription_reason,
+            "transcription_cost_usd": tx_cost_usd,
+            "transcription_cost_known": tx_cost_known,
+            "transcription_cost_status": tx_cost_status,
+            "transcription_pricing_version": tx_pricing_version,
+            "transcription_usage": tx_usage,
+            "transcript": transcript_text,
+            "transcript_editable": True,
+            "manual_text_required": transcript_text is None,
+            "language": lang,
+            "message": message,
+            "audio_ref": {
+                "content_type": record["content_type"],
+                "size_bytes": record["size_bytes"],
+                "sha256": record["sha256"],
+            },
+        }
+
+    @router.post("/api/voice/confirm")
+    async def voice_confirm(
+        payload: VoiceConfirmRequest,
+        x_customer_auth_token: str | None = Header(default=None, alias=CUSTOMER_AUTH_TOKEN_HEADER),
+    ) -> Any:
+        transcript = str(payload.transcript or "").strip()
+        tenant_n, customer_n, normalized_phone = _verify_customer_for_voice(
+            tenant=payload.tenant,
+            customer_id=payload.customer_id,
+            token=str(x_customer_auth_token or ""),
+            sender_phone=payload.from_phone,
+        )
+        if not transcript:
+            raise HTTPException(status_code=400, detail="transcript must not be empty")
+        try:
+            existing = store.get_voice(tenant_n, payload.voice_id)
+        except ValueError:
+            raise HTTPException(status_code=404, detail="Voice intake not found")
+        if existing is None or str(existing.get("customer_id")) != customer_n:
+            raise HTTPException(status_code=404, detail="Voice intake not found")
+        if str(existing.get("sender_phone_normalized") or "") != normalized_phone:
+            raise HTTPException(status_code=403, detail="Sender phone does not match voice intake")
+        try:
+            claimed, state = store.claim_voice_confirmation(
+                tenant_n,
+                payload.voice_id,
+                transcript=transcript,
+                customer_id=customer_n,
+            )
+        except ValueError:
+            raise HTTPException(status_code=404, detail="Voice intake not found")
+        if claimed is None or state == "not_found":
+            raise HTTPException(status_code=404, detail="Voice intake not found")
+        if state == "already_processed":
+            stored_response = dict(claimed.get("confirmation_response") or {})
+            stored_response["duplicate_confirmation"] = True
+            code = int(claimed.get("confirmation_http_status") or 200)
+            return JSONResponse(status_code=code, content=stored_response)
+        if state != "claimed":
+            raise HTTPException(
+                status_code=409,
+                detail="Voice intake is already being processed or has an invalid state",
+            )
+
+        event_id_n = str(claimed.get("event_id") or "").strip()
+        if not event_id_n:
+            claimed["status"] = str(
+                claimed.get("confirmation_previous_status") or "pending_confirmation"
+            )
+            claimed["confirmation_status"] = "retryable_error"
+            claimed["last_confirmation_error"] = "missing_event_id"
+            store.update_voice(tenant_n, claimed)
+            raise HTTPException(status_code=500, detail="Voice intake is missing its event id")
+
+        from_n = str(claimed.get("from_phone") or payload.from_phone)
+        payload_webhook: dict[str, Any] = {
+            "event_id": event_id_n,
+            "tenant": tenant_n,
+            "from": from_n,
+            "seq": int(claimed.get("seq") or 1),
+            "sent_at": str(claimed.get("sent_at") or _now_iso()),
+            "text": transcript,
+            "verified_customer_id": customer_n,
+        }
+        external_thread_id = claimed.get("external_thread_id")
+        if external_thread_id:
+            payload_webhook["external_thread_id"] = str(external_thread_id)
+        customer_token = str(x_customer_auth_token or "")
+        try:
+            authorization = _mint_authorization(payload_webhook, tenant_n, customer_token)
+            code, body = agent_svc.handle_webhook(
+                payload_webhook,
+                external_channel="webhook",
+                customer_auth_token=customer_token,
+                authorization=authorization,
+            )
+        except HTTPException:
+            claimed["status"] = str(
+                claimed.get("confirmation_previous_status") or "pending_confirmation"
+            )
+            claimed["confirmation_status"] = "retryable_error"
+            claimed["last_confirmation_error"] = "authorization_failed"
+            store.update_voice(tenant_n, claimed)
+            store.append_audit(
+                {
+                    "action": "voice_confirmation_failed",
+                    "tenant": tenant_n,
+                    "voice_id": claimed["voice_id"],
+                    "customer_id": customer_n,
+                    "event_id": event_id_n,
+                    "reason": "authorization_failed",
+                }
+            )
+            raise
+        except Exception as exc:
+            claimed["status"] = str(
+                claimed.get("confirmation_previous_status") or "pending_confirmation"
+            )
+            claimed["confirmation_status"] = "retryable_error"
+            claimed["last_confirmation_error"] = _safe_reason(exc)
+            store.update_voice(tenant_n, claimed)
+            store.append_audit(
+                {
+                    "action": "voice_confirmation_failed",
+                    "tenant": tenant_n,
+                    "voice_id": claimed["voice_id"],
+                    "customer_id": customer_n,
+                    "event_id": event_id_n,
+                    "reason": _safe_reason(exc),
+                }
+            )
+            raise HTTPException(
+                status_code=503, detail="Voice confirmation could not be submitted safely"
+            ) from None
+
         response_body = dict(body) if isinstance(body, dict) else {"reply": str(body)}
         response_body.update(
             {
-                "voice_id": record["voice_id"],
-                "transcription_status": transcription_status,
-                "transcription_provider": transcription_provider,
-                "transcription_model": transcription_model,
-                "transcription_language": transcription_language,
-                "transcription_confidence": transcription_confidence,
-                "transcript": transcript_text,
+                "voice_id": claimed["voice_id"],
+                "confirmed": True,
+                "duplicate_confirmation": False,
+                "transcript": transcript,
+                "transcript_edited": transcript != str(claimed.get("transcript") or ""),
+                "transcription_status": claimed.get("transcription_status"),
+                "transcription_provider": claimed.get("transcription_provider"),
+                "transcription_model": claimed.get("transcription_model"),
+                "transcription_language": claimed.get("transcription_language"),
+                "transcription_confidence": claimed.get("transcription_confidence"),
+                "transcription_reason": claimed.get("transcription_reason"),
+                "transcription_cost_usd": claimed.get("transcription_cost_usd"),
+                "transcription_cost_known": claimed.get("transcription_cost_known"),
+                "transcription_cost_status": claimed.get("transcription_cost_status"),
+                "transcription_pricing_version": claimed.get(
+                    "transcription_pricing_version"
+                ),
+                "transcription_usage": claimed.get("transcription_usage"),
                 "audio_ref": {
-                    "content_type": record["content_type"],
-                    "size_bytes": record["size_bytes"],
-                    "sha256": record["sha256"],
+                    "content_type": claimed.get("content_type"),
+                    "size_bytes": claimed.get("size_bytes"),
+                    "sha256": claimed.get("sha256"),
                 },
+            }
+        )
+        status_text = "processed" if code == 200 else "rejected"
+        claimed.update(
+            {
+                "status": status_text,
+                "confirmation_status": "submitted",
+                "confirmed_at": _now_iso(),
+                "confirmed_transcript": transcript,
+                "transcript": transcript,
+                "transcript_sha256": hashlib.sha256(transcript.encode("utf-8")).hexdigest(),
+                "transcript_length": len(transcript),
+                "transcript_source": "customer_confirmed",
+                "agent_status_code": int(code),
+                "agent_action_status": (
+                    body.get("action_status") if isinstance(body, dict) else None
+                ),
+                "confirmation_http_status": int(code),
+                "confirmation_response": response_body,
+            }
+        )
+        store.update_voice(tenant_n, claimed)
+        store.append_audit(
+            {
+                "action": (
+                    "voice_confirmed_processed"
+                    if code == 200
+                    else "voice_confirmation_rejected"
+                ),
+                "tenant": tenant_n,
+                "voice_id": claimed["voice_id"],
+                "customer_id": customer_n,
+                "event_id": event_id_n,
+                "transcription_status": claimed.get("transcription_status"),
+                "transcription_provider": claimed.get("transcription_provider"),
+                "transcription_cost_usd": claimed.get("transcription_cost_usd"),
+                "transcription_cost_known": claimed.get("transcription_cost_known"),
+                "agent_status_code": int(code),
+                "agent_action_status": claimed.get("agent_action_status"),
             }
         )
         return JSONResponse(status_code=code, content=response_body)

@@ -44,12 +44,22 @@ PRODUCTION_WEBHOOK_SECRET_MIN_LENGTH = 32
 DEFAULT_LLM_PRICING_VERSION = "retailops-llm-pricing-v1"
 SUPPORTED_LLM_MODES = frozenset({"auto", "deterministic"})
 SUPPORTED_LLM_PROVIDERS = frozenset({"gemini"})
-SUPPORTED_GEMINI_MODELS = frozenset({"gemini-2.5-flash-lite"})
+SUPPORTED_GEMINI_MODELS = frozenset({"gemini-2.5-flash-lite", "gemini-3.5-flash-lite"})
+DEFAULT_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+DEFAULT_OPENROUTER_MODEL = "openrouter/free"
 DEFAULT_LLM_PRICING: dict[str, dict[str, float]] = {
     "gemini-2.5-flash-lite": {
         "input_usd_per_million_tokens": 0.10,
         "output_usd_per_million_tokens": 0.40,
-    }
+    },
+    "gemini-3.5-flash-lite": {
+        "input_usd_per_million_tokens": 0.10,
+        "output_usd_per_million_tokens": 0.40,
+    },
+    "openrouter/free": {
+        "input_usd_per_million_tokens": 0.10,
+        "output_usd_per_million_tokens": 0.40,
+    },
 }
 
 
@@ -140,6 +150,24 @@ class Settings:
     )
     gemini_api_key: str = field(default_factory=lambda: os.environ.get("GEMINI_API_KEY", ""))
     gemini_model: str = field(default_factory=lambda: os.environ.get("GEMINI_MODEL", "gemini-2.5-flash-lite"))
+    # OpenRouter fallback provider (secondary only; Gemini remains the default primary).
+    # Activated only on eligible failures when OPENROUTER_API_KEY, opt-in, budget, and
+    # valid pricing/usage accounting are satisfied. Never replaces deterministic fallback.
+    openrouter_api_key: str = field(default_factory=lambda: os.environ.get("OPENROUTER_API_KEY", ""))
+    openrouter_model: str = field(
+        default_factory=lambda: os.environ.get("OPENROUTER_MODEL", DEFAULT_OPENROUTER_MODEL)
+    )
+    openrouter_base_url: str = field(
+        default_factory=lambda: os.environ.get("OPENROUTER_BASE_URL", DEFAULT_OPENROUTER_BASE_URL).rstrip("/")
+    )
+    openrouter_fallback_enabled: bool = field(
+        default_factory=lambda: _env_bool("OPENROUTER_FALLBACK_ENABLED", True)
+    )
+    # Failover on ambiguous timeout/connection failures is off by default to prevent
+    # duplicate external billing; enable explicitly if availability is preferred over strict billing.
+    llm_failover_on_ambiguous: bool = field(
+        default_factory=lambda: _env_bool("LLM_FAILOVER_ON_AMBIGUOUS", False)
+    )
     llm_timeout_seconds: float = field(
         default_factory=lambda: float(os.environ.get("LLM_TIMEOUT_SECONDS", "6.0"))
     )
@@ -227,6 +255,11 @@ class Settings:
                 f"Unsupported GEMINI_MODEL={self.gemini_model!r}; only "
                 "gemini-2.5-flash-lite is supported"
             )
+        if not (self.openrouter_model or "").strip():
+            raise ValueError("OPENROUTER_MODEL must be non-empty")
+        openrouter_url = (self.openrouter_base_url or "").strip()
+        if not openrouter_url.startswith(("https://", "http://")):
+            raise ValueError("OPENROUTER_BASE_URL must start with https:// or http://")
         if (
             not math.isfinite(float(self.llm_timeout_seconds))
             or self.llm_timeout_seconds <= 0

@@ -250,6 +250,13 @@ class BonusStore:
             self._write_json(directory / "metadata.json", record)
             return record
 
+    def get_voice(self, tenant: str, voice_id: str) -> dict[str, Any] | None:
+        tenant_n = self._tenant(tenant)
+        voice_id_n = self._identifier(voice_id)
+        path = self._tenant_root("voice", tenant_n) / voice_id_n / "metadata.json"
+        with self._lock:
+            return self._read_json(path)
+
     def update_voice(self, tenant: str, record: dict[str, Any]) -> dict[str, Any]:
         tenant_n = self._tenant(tenant)
         voice_id = self._identifier(str(record.get("voice_id", "")))
@@ -259,6 +266,42 @@ class BonusStore:
         with self._lock:
             self._write_json(path, record)
         return record
+
+    def claim_voice_confirmation(
+        self,
+        tenant: str,
+        voice_id: str,
+        *,
+        transcript: str,
+        customer_id: str,
+    ) -> tuple[dict[str, Any] | None, str]:
+        """Atomically claim a pending voice intake for one-shot confirmation.
+
+        Returns ``(record, state)`` where state is ``claimed``, ``not_found``,
+        ``conflict``, or ``already_processed``. Existing processed confirmations
+        are returned unchanged so retries are idempotent.
+        """
+        tenant_n = self._tenant(tenant)
+        voice_id_n = self._identifier(voice_id)
+        path = self._tenant_root("voice", tenant_n) / voice_id_n / "metadata.json"
+        with self._lock:
+            record = self._read_json(path)
+            if record is None or str(record.get("customer_id", "")) != str(customer_id):
+                return None, "not_found"
+            status = str(record.get("status") or "")
+            if status in {"processed", "rejected"} and isinstance(
+                record.get("confirmation_response"), dict
+            ):
+                return record, "already_processed"
+            if status not in {"pending_confirmation", "manual_text_required"}:
+                return record, "conflict"
+            record["confirmation_previous_status"] = status
+            record["status"] = "processing"
+            record["confirmation_status"] = "processing"
+            record["confirmed_transcript"] = transcript
+            record["confirmation_started_at"] = _now_iso()
+            self._write_json(path, record)
+            return record, "claimed"
 
     def voice_file_path(self, tenant: str, record: dict[str, Any]) -> Path:
         tenant_n = self._tenant(tenant)

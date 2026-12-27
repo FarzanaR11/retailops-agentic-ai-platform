@@ -409,6 +409,8 @@ class SupportAgentService:
                 "incurred_cost_usd": decision.raw_metadata.get("incurred_cost_usd"),
                 "incurred_cost_known": decision.raw_metadata.get("incurred_cost_known"),
                 "incurred_cost_status": decision.raw_metadata.get("incurred_cost_status"),
+                "selected_model": decision.raw_metadata.get("selected_model"),
+                "provider_attempts": decision.raw_metadata.get("provider_attempts"),
                 "order": order_data_public,
                 "refund": refund_summary,
                 "handover_id": handover_id,
@@ -971,6 +973,8 @@ class SupportAgentService:
             "incurred_cost_usd",
             "incurred_cost_known",
             "incurred_cost_status",
+            "selected_model",
+            "provider_attempts",
             "order",
             "refund",
             "handover_id",
@@ -1038,6 +1042,8 @@ class SupportAgentService:
                         "incurred_cost_usd": extra.get("incurred_cost_usd"),
                         "incurred_cost_known": extra.get("incurred_cost_known"),
                         "incurred_cost_status": extra.get("incurred_cost_status"),
+                        "selected_model": extra.get("selected_model"),
+                        "provider_attempts": extra.get("provider_attempts"),
                     },
                 )
             )

@@ -302,7 +302,16 @@ def seeded_sqlite_env(sqlite_settings: Settings):
 
 @pytest.fixture(scope="session")
 def postgres_url():
-    """Spin up a real local PostgreSQL instance using pgserver (no sudo required)."""
+    """Use POSTGRES_URL in CI when provided; otherwise start a local pgserver instance."""
+    import os
+
+    external = os.environ.get("POSTGRES_URL", "").strip()
+    if external:
+        if external.startswith("postgresql://"):
+            external = external.replace("postgresql://", "postgresql+psycopg://", 1)
+        yield external
+        return
+
     import pgserver
 
     tmp_dir = Path(tempfile.mkdtemp(prefix="retailops_pg_"))

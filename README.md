@@ -112,6 +112,9 @@ pytest -q
 - `docs/incident-postmortem.md` — incident duplicate orders, BDT 16,510 extra payout, root causes, immediate fix, prevention.
 - `docs/llm-architecture.md` — LLM routing/fallback/cost/migration details.
 - `docs/fde-bonus.md` — additive bonus features and limitations.
+- `docs/railway-deployment.md` — Railway Trial + existing Neon Free (`flat-union-58020592`) deployment guide, required env vars, billing boundary, and rollback checklist.
+- `docs/demo-script.md` — ≤5-minute demo script (incl. failure/recovery) and submission evidence checklist.
+- `infra/` — `docker-compose.yml`, `railway.service.env.example`, and rollback runbook.
 
 ## Bonus feature limitations
 
@@ -122,7 +125,13 @@ pytest -q
 
 ## Deployment
 
-No hosting platform is selected in this repo and no live URL exists. A `Dockerfile` and blocking CI workflow (`.github/workflows/ci.yml`, runs tests + evaluation) are included, but have not run on GitHub because no remote exists. Provider-neutral deployment steps: provision PostgreSQL + object/persistent storage for `BONUS_STORAGE_ROOT` if bonus media is used; set production env vars (strong explicit webhook secrets, non-default approver tokens, `DATABASE_URL`, `PAYMENTS_BASE_URL`, and `APP_ENV=production`); run `python scripts/migrate_db.py --apply` after backup; run `uvicorn src.bonus.app:app --host 0.0.0.0 --port $PORT` (or the container); verify `GET /health`; keep the URL alive for 7 days. A cloud provider choice, provider IaC, live deployment, and rollback automation remain incomplete and should be added before submitting.
+No live URL is deployed yet (pending explicit deployment approval). Deployment configuration **is prepared** for **Railway Trial** + existing **Neon Free** PostgreSQL (`flat-union-58020592`, pinned to `0.25 CU` min/max):
+
+- `Dockerfile` installs lean `requirements-prod.txt` (excludes `pgserver`/`pytest`) and runs `python scripts/supervise.py` (supervises unmodified `mock_payments.py` privately on `127.0.0.1:9000` + `uvicorn src.bonus.app:app`, failing non-zero if either exits).
+- `railway.toml` defines Docker build, `/health` healthcheck, and `ON_FAILURE` restarts (attach a `0.5 GB` persistent volume at `/app/bonus_data`).
+- `infra/docker-compose.yml` provides a local/staging production-parity PostgreSQL + supervised-app stack, and `infra/README.md` documents rollback.
+- `.github/workflows/ci.yml` runs SQLite tests, automated eval gate, a **PostgreSQL 16 concurrency job**, and a manual `workflow_dispatch` rollback validation job (not yet run remotely because no Git remote exists).
+- See [docs/railway-deployment.md](docs/railway-deployment.md) for exact env vars and approval steps.
 
 ## AI coding-tools disclosure
 

@@ -4,7 +4,7 @@
 - **Webhook auth:** signed HMAC v2 requests with nonce/replay protection; verified test identities provisioned for mutations
 - **Pass rate:** **30/30 (100.0%)**
 - **Avg cost/message:** **USD 0.000000** (budget: `< USD 0.005`)
-- **Avg latency:** **12.22 ms** | **p95 latency:** **18.97 ms**
+- **Avg latency:** **12.40 ms** | **p95 latency:** **20.32 ms**
 
 ## Cases
 | # | Case | Category | Pass | Status | Detail |

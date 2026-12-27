@@ -18,3 +18,5 @@ pgdata/
 reports/*.tmp
 dist/
 build/
+.neon
+node_modules/

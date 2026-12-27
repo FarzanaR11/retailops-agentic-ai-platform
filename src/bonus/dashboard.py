@@ -5,7 +5,7 @@ import math
 from datetime import datetime, timezone
 from typing import Any, Iterable
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 
 from src.config import Settings
 from src.db.models import AuditLog, Handover, Order, PolicyVersion, Refund
@@ -24,6 +24,29 @@ def _failure_status(decision_json: Any) -> str:
 
 def _is_failure(status: str) -> bool:
     return status in _FAILURE_STATUSES or any(status.startswith(p) for p in _FAILURE_PREFIXES)
+
+
+def _effective_cost(llm_cost_usd: Any, decision_json: Any) -> float | None:
+    """Resolve per-message LLM cost, honoring decision_json.incurred_cost_usd.
+
+    If a paid attempt incurred cost before fallback and llm_cost_usd is NULL or
+    a legacy 0.0 placeholder, prefer incurred_cost_usd without double-counting.
+    Unverifiable paid attempts (incurred_cost_known=False) stay unknown (None).
+    """
+    d = decision_json if isinstance(decision_json, dict) else {}
+    incurred = d.get("incurred_cost_usd")
+    incurred_known = d.get("incurred_cost_known")
+    incurred_provider = d.get("incurred_provider")
+
+    if isinstance(incurred, (int, float)) and not isinstance(incurred, bool):
+        incurred_val = float(incurred)
+        if llm_cost_usd is None or float(llm_cost_usd) == 0.0:
+            return incurred_val
+    elif incurred_provider and incurred_known is False:
+        if llm_cost_usd is None or float(llm_cost_usd) == 0.0:
+            return None
+
+    return None if llm_cost_usd is None else float(llm_cost_usd)
 
 
 def _p95(values: list[float]) -> float | None:
@@ -76,6 +99,7 @@ def build_dashboard(
         # LLM cost, latency, and failures. Payment/approval audit rows share the
         # tenant but have no LLM attribution and must not appear as zero-cost
         # or zero-latency customer messages.
+        # Exclude non-LLM system rows such as stale_superseded (llm_provider="none").
         audit_stmt = select(
             AuditLog.tenant,
             AuditLog.actor_type,
@@ -89,8 +113,8 @@ def build_dashboard(
         ).where(
             or_(
                 AuditLog.actor_type.in_(("agent", "fallback_router", "rule_router")),
-                AuditLog.llm_provider.is_not(None),
-                AuditLog.llm_model.is_not(None),
+                and_(AuditLog.llm_provider.is_not(None), AuditLog.llm_provider != "none"),
+                and_(AuditLog.llm_model.is_not(None), AuditLog.llm_model != "none"),
             )
         )
         if filter_tenants is not None:
@@ -98,7 +122,7 @@ def build_dashboard(
         audit_rows = session.execute(audit_stmt).all()
 
         refund_stmt = select(Refund.tenant, Refund.status, func.count(Refund.refund_id)).where(
-            Refund.status.in_(("PENDING_APPROVAL", "NEEDS_MANUAL_REVIEW"))
+            Refund.status.in_(("PENDING_APPROVAL", "NEEDS_MANUAL_REVIEW", "FAILED_TERMINAL"))
         )
         if filter_tenants is not None:
             refund_stmt = refund_stmt.where(Refund.tenant.in_(filter_tenants))
@@ -134,12 +158,15 @@ def build_dashboard(
 
     pending_by_tenant: dict[str, int] = {}
     manual_by_tenant: dict[str, int] = {}
+    failed_refunds_by_tenant: dict[str, int] = {}
     for tenant, status, count in refund_rows:
         tenant_n = str(tenant)
         if status == "PENDING_APPROVAL":
             pending_by_tenant[tenant_n] = int(count)
         elif status == "NEEDS_MANUAL_REVIEW":
             manual_by_tenant[tenant_n] = int(count)
+        elif status == "FAILED_TERMINAL":
+            failed_refunds_by_tenant[tenant_n] = int(count)
     handovers_by_tenant = {str(t): int(c) for t, c in handover_rows}
 
     evidence_scope = None if wildcard else tuple(sorted(principal_set))
@@ -166,22 +193,23 @@ def build_dashboard(
         volume = len(rows)
         costs: list[float | None] = []
         latencies: list[float] = []
-        failures = 0
+        message_failures = 0
         degraded = 0
         for row in rows:
-            cost = row.llm_cost_usd
-            costs.append(None if cost is None else float(cost))
-            latencies.append(float(row.latency_ms or 0.0))
+            provider_norm = str(row.llm_provider or "").strip().lower()
+            costs.append(_effective_cost(row.llm_cost_usd, row.decision_json))
+            if provider_norm != "none":
+                latencies.append(float(row.latency_ms or 0.0))
             status = _failure_status(row.decision_json)
             is_degraded = (
                 str(row.actor_type or "") == "fallback_router"
                 or str(row.actor_id or "").startswith("deterministic_fallback")
-                or str(row.llm_provider or "") == "deterministic_fallback"
+                or provider_norm == "deterministic_fallback"
             )
             if is_degraded:
                 degraded += 1
             if is_degraded or _is_failure(status):
-                failures += 1
+                message_failures += 1
 
         unknown_count = sum(1 for c in costs if c is None)
         known_values = [c for c in costs if c is not None]
@@ -197,6 +225,8 @@ def build_dashboard(
 
         pending_approvals = pending_by_tenant.get(tenant, 0)
         manual_reviews = manual_by_tenant.get(tenant, 0)
+        failed_refunds = failed_refunds_by_tenant.get(tenant, 0)
+        failures = message_failures + failed_refunds
         open_handovers = handovers_by_tenant.get(tenant, 0)
         pending_evidence = evidence_pending.get(tenant, 0)
         voice_fallback_count = voice_fallbacks.get(tenant, 0)
@@ -220,14 +250,23 @@ def build_dashboard(
                     "message": f"{manual_reviews} refund(s) need manual review",
                 }
             )
-        if failures:
-            severity = "critical" if volume and failures / max(1, volume) >= 0.25 and failures >= 3 else "warning"
+        if failed_refunds:
+            brand_alerts.append(
+                {
+                    "severity": "critical",
+                    "code": "failed_terminal_refunds",
+                    "count": failed_refunds,
+                    "message": f"{failed_refunds} refund(s) failed terminally",
+                }
+            )
+        if message_failures:
+            severity = "critical" if volume and message_failures / max(1, volume) >= 0.25 and message_failures >= 3 else "warning"
             brand_alerts.append(
                 {
                     "severity": severity,
                     "code": "failures",
-                    "count": failures,
-                    "message": f"{failures} failed/degraded message(s)",
+                    "count": message_failures,
+                    "message": f"{message_failures} failed/degraded message(s)",
                 }
             )
         if degraded:
@@ -296,7 +335,9 @@ def build_dashboard(
                 "samples": len(latencies),
             },
             "failures": failures,
-            "failure_rate": round(failures / volume, 4) if volume else 0.0,
+            "message_failures": message_failures,
+            "failed_refunds": failed_refunds,
+            "failure_rate": round(message_failures / volume, 4) if volume else 0.0,
             "degraded": degraded,
             "pending_approvals": pending_approvals,
             "manual_refund_reviews": manual_reviews,
@@ -312,12 +353,14 @@ def build_dashboard(
     return {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "cost_basis": (
-            "Per-message agent audit llm_cost_usd only; NULL is unknown (never coerced "
-            "to zero). Known zero means an explicit zero recorded cost."
+            "Per-message agent audit llm_cost_usd (falling back to decision_json.incurred_cost_usd "
+            "when llm_cost_usd is NULL or 0.0, without double-counting); NULL/unverifiable paid "
+            "attempts remain unknown (never coerced to zero). Known zero means an explicit zero cost."
         ),
         "failure_definition": (
-            "Rows with actor_type=fallback_router or action_status in "
-            "failed/error/timeout/unavailable/provider_error/escalated_data_quality."
+            "Message rows with actor_type=fallback_router or action_status in "
+            "failed/error/timeout/unavailable/provider_error/escalated_data_quality, "
+            "plus FAILED_TERMINAL refunds (failure_rate is message_failures / volume)."
         ),
         "brands": brands,
         "alerts": flat_alerts,

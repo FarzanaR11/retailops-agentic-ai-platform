@@ -4,6 +4,12 @@ on:
   push:
     branches: ["**"]
   pull_request:
+  workflow_dispatch:
+    inputs:
+      rollback_ref:
+        description: "Git SHA/tag to validate and prepare for rollback"
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -24,9 +30,12 @@ jobs:
           cache: pip
       - name: Install dependencies
         run: pip install -r requirements.txt
-      - name: Run tests (blocks failed release)
+      - name: Verify lean production dependencies exclude dev/test packages
+        run: |
+          python -c "txt = open('requirements-prod.txt').read().lower(); assert 'pgserver' not in txt and 'pytest' not in txt"
+      - name: Run full test suite (blocks failed release)
         run: pytest -q
-      - name: Run automated evaluation (blocks failed release)
+      - name: Run automated evaluation gate (blocks failed release)
         run: python evals/run_eval.py
       - name: Upload evaluation report
         if: always()
@@ -34,3 +43,62 @@ jobs:
         with:
           name: eval-report
           path: reports/eval_report.*
+
+  postgres-concurrency:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: retailops_ci
+          POSTGRES_USER: retailops
+          POSTGRES_PASSWORD: ci_only_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U retailops -d retailops_ci"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    env:
+      APP_ENV: test
+      POSTGRES_URL: postgresql+psycopg://retailops:ci_only_password@127.0.0.1:5432/retailops_ci
+      LLM_MODE: deterministic
+      BONUS_STORAGE_ROOT: /tmp/retailops_ci_pg_bonus
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Run PostgreSQL concurrency tests (blocks failed release)
+        run: pytest -m postgres -v
+
+  rollback-check:
+    if: github.event_name == 'workflow_dispatch' && inputs.rollback_ref != ''
+    runs-on: ubuntu-latest
+    env:
+      APP_ENV: test
+      DATABASE_URL: sqlite:////tmp/retailops_rollback_ci.db
+      LLM_MODE: deterministic
+      BONUS_STORAGE_ROOT: /tmp/retailops_rollback_bonus
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.rollback_ref }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Re-validate rollback target with eval gate
+        run: |
+          pytest tests/test_core_safety.py tests/test_refund_lifecycle_and_recovery.py -q
+          python evals/run_eval.py
+      - name: Print rollback execution instructions
+        run: |
+          echo "Rollback target ${{ inputs.rollback_ref }} passed safety tests and eval gate."
+          echo "Redeploy the matching previous deployment in Railway -> Deployments -> Redeploy (see infra/README.md)."

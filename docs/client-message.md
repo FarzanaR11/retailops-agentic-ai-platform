@@ -1,4 +1,4 @@
-# Client Message to Head of Operations (≤250 words)
+# Client Message
 
 Hi,
 

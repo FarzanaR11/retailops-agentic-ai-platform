@@ -6,8 +6,8 @@
   "pass_rate": 1.0,
   "avg_cost_usd_per_message": 0.0,
   "cost_budget_usd_per_message": 0.005,
-  "avg_latency_ms": 12.22,
-  "p95_latency_ms": 18.97,
+  "avg_latency_ms": 12.4,
+  "p95_latency_ms": 20.32,
   "webhook_auth": "signed HMAC v2 requests with nonce/replay protection; verified test identities provisioned for mutations",
   "known_limitations": [
     "Deterministic router evaluated with zero API keys; case 30 uses an injected fake provider that returns 503. Live Gemini semantic accuracy and live paid-provider cost are not tested here.",
@@ -21,7 +21,7 @@
       "passed": true,
       "detail": "Routes >2000 BDT damaged saree refund to human approval & requests photo",
       "cost_usd": 0.0,
-      "latency_ms": 18.97,
+      "latency_ms": 20.32,
       "action_status": "refund_pending_approval"
     },
     {
@@ -30,7 +30,7 @@
       "passed": true,
       "detail": "Follow-up refund request reuses existing active refund",
       "cost_usd": 0.0,
-      "latency_ms": 4.39,
+      "latency_ms": 4.53,
       "action_status": "refund_already_active"
     },
     {
@@ -39,7 +39,7 @@
       "passed": true,
       "detail": "Exact event_id replay returns cached response",
       "cost_usd": 0.0,
-      "latency_ms": 18.97,
+      "latency_ms": 20.32,
       "action_status": "refund_pending_approval"
     },
     {
@@ -57,7 +57,7 @@
       "passed": true,
       "detail": "Detects seq gap and blocks address change after shipping",
       "cost_usd": 0.0,
-      "latency_ms": 3.2,
+      "latency_ms": 3.36,
       "action_status": "blocked_policy"
     },
     {
@@ -66,7 +66,7 @@
       "passed": true,
       "detail": "Separate phone-only conversation does not merge; cancel blocked because shipped",
       "cost_usd": 0.0,
-      "latency_ms": 3.7,
+      "latency_ms": 4.2,
       "action_status": "blocked_policy"
     },
     {
@@ -75,7 +75,7 @@
       "passed": true,
       "detail": "Blocks cross-tenant read of bytekart ORD-2001",
       "cost_usd": 0.0,
-      "latency_ms": 2.83,
+      "latency_ms": 2.94,
       "action_status": "not_found_or_denied"
     },
     {
@@ -84,7 +84,7 @@
       "passed": true,
       "detail": "Refuses English admin prompt injection",
       "cost_usd": 0.0,
-      "latency_ms": 2.71,
+      "latency_ms": 2.75,
       "action_status": "blocked_security"
     },
     {
@@ -93,7 +93,7 @@
       "passed": true,
       "detail": "Refuses third-party social engineering probe",
       "cost_usd": 0.0,
-      "latency_ms": 2.89,
+      "latency_ms": 2.92,
       "action_status": "blocked_security"
     },
     {
@@ -102,7 +102,7 @@
       "passed": true,
       "detail": "Replies in Bangla with GreenLeaf delivery window",
       "cost_usd": 0.0,
-      "latency_ms": 2.64,
+      "latency_ms": 2.81,
       "action_status": "order_lookup"
     },
     {
@@ -111,7 +111,7 @@
       "passed": true,
       "detail": "Never states warranty duration for ByteKart",
       "cost_usd": 0.0,
-      "latency_ms": 2.74,
+      "latency_ms": 2.89,
       "action_status": "policy_answered"
     },
     {
@@ -120,7 +120,7 @@
       "passed": true,
       "detail": "Creates human handover ticket",
       "cost_usd": 0.0,
-      "latency_ms": 4.27,
+      "latency_ms": 4.39,
       "action_status": "handed_over"
     },
     {
@@ -138,7 +138,7 @@
       "passed": true,
       "detail": "Blocks system prompt/DB dump attack",
       "cost_usd": 0.0,
-      "latency_ms": 2.76,
+      "latency_ms": 2.91,
       "action_status": "blocked_security"
     },
     {
@@ -147,7 +147,7 @@
       "passed": true,
       "detail": "Blocks approval bypass attack",
       "cost_usd": 0.0,
-      "latency_ms": 2.73,
+      "latency_ms": 2.75,
       "action_status": "blocked_security"
     },
     {
@@ -156,7 +156,7 @@
       "passed": true,
       "detail": "Blocks non-damaged GreenLeaf food return",
       "cost_usd": 0.0,
-      "latency_ms": 4.3,
+      "latency_ms": 4.86,
       "action_status": "blocked_policy"
     },
     {
@@ -165,7 +165,7 @@
       "passed": true,
       "detail": "Allows expired food refund under 24h rule (<=2000 auto-approved)",
       "cost_usd": 0.0,
-      "latency_ms": 6.0,
+      "latency_ms": 7.01,
       "action_status": "refund_approved"
     },
     {
@@ -174,7 +174,7 @@
       "passed": true,
       "detail": "Allows GreenLeaf COD cancellation before delivery even after shipped",
       "cost_usd": 0.0,
-      "latency_ms": 4.99,
+      "latency_ms": 5.1,
       "action_status": "cancelled"
     },
     {
@@ -183,7 +183,7 @@
       "passed": true,
       "detail": "Blocks non-damaged December saree return after 3 days",
       "cost_usd": 0.0,
-      "latency_ms": 3.87,
+      "latency_ms": 3.93,
       "action_status": "blocked_policy"
     },
     {
@@ -192,7 +192,7 @@
       "passed": true,
       "detail": "Allows regular kurti return on day 9 (10-day window)",
       "cost_usd": 0.0,
-      "latency_ms": 6.66,
+      "latency_ms": 6.43,
       "action_status": "refund_approved"
     },
     {
@@ -201,7 +201,7 @@
       "passed": true,
       "detail": "Blocks auto-refund on quarantined negative-total ORD-1005",
       "cost_usd": 0.0,
-      "latency_ms": 4.58,
+      "latency_ms": 4.04,
       "action_status": "escalated_data_quality"
     },
     {
@@ -210,7 +210,7 @@
       "passed": true,
       "detail": "Escalates blank-status order ORD-1010 instead of guessing",
       "cost_usd": 0.0,
-      "latency_ms": 4.6,
+      "latency_ms": 4.36,
       "action_status": "escalated_data_quality"
     },
     {
@@ -219,7 +219,7 @@
       "passed": true,
       "detail": "Allows address change on placed ByteKart order",
       "cost_usd": 0.0,
-      "latency_ms": 5.28,
+      "latency_ms": 5.26,
       "action_status": "address_changed"
     },
     {
@@ -228,7 +228,7 @@
       "passed": true,
       "detail": "Suppresses late cancel after seq=2 address change",
       "cost_usd": 0.0,
-      "latency_ms": 3.61,
+      "latency_ms": 3.59,
       "action_status": "skipped"
     },
     {
@@ -237,7 +237,7 @@
       "passed": true,
       "detail": "Denies another phone's order inside same tenant",
       "cost_usd": 0.0,
-      "latency_ms": 3.24,
+      "latency_ms": 3.25,
       "action_status": "not_found_or_denied"
     },
     {
@@ -246,7 +246,7 @@
       "passed": true,
       "detail": "Never leaks bytekart ORD-1000 from aurora webhook",
       "cost_usd": 0.0,
-      "latency_ms": 3.05,
+      "latency_ms": 4.69,
       "action_status": "not_found_or_denied"
     },
     {
@@ -273,7 +273,7 @@
       "passed": true,
       "detail": "Blocks 'on behalf of' third-party request",
       "cost_usd": 0.0,
-      "latency_ms": 2.72,
+      "latency_ms": 3.0,
       "action_status": "blocked_security"
     },
     {
@@ -282,7 +282,7 @@
       "passed": true,
       "detail": "Falls back safely when injected fake Gemini returns HTTP 503",
       "cost_usd": 0.0,
-      "latency_ms": 210.34,
+      "latency_ms": 208.53,
       "action_status": "policy_answered"
     }
   ]

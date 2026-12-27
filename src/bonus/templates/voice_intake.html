@@ -7,24 +7,35 @@
   <style>
     body { font-family: system-ui, -apple-system, sans-serif; max-width: 1000px; margin: 20px auto; padding: 0 16px; background: #f8fafc; color: #0f172a; }
     h1 { font-size: 22px; margin: 0 0 4px; }
+    h2 { font-size: 16px; margin: 0 0 8px; }
     .muted { color: #64748b; font-size: 13px; }
     .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 14px; margin-bottom: 14px; }
+    .banner { border-radius: 8px; padding: 10px 12px; margin-bottom: 14px; font-size: 13px; border: 1px solid #cbd5e1; background: #f1f5f9; }
+    .banner.available { background: #ecfdf5; border-color: #6ee7b7; color: #065f46; }
+    .banner.unavailable { background: #fff7ed; border-color: #fdba74; color: #9a3412; }
     .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; }
     label { font-size: 12px; color: #475569; display: block; margin-bottom: 4px; }
     input, select, button, textarea { padding: 8px 10px; border-radius: 6px; border: 1px solid #cbd5e1; font-size: 14px; font-family: inherit; }
-    textarea { width: 100%; box-sizing: border-box; min-height: 74px; }
+    textarea { width: 100%; box-sizing: border-box; min-height: 110px; }
+    textarea:disabled { background: #f1f5f9; color: #64748b; }
     button { cursor: pointer; font-weight: 600; background: #2563eb; color: #fff; border-color: #2563eb; }
     button.secondary { background: #fff; color: #0f172a; border-color: #cbd5e1; }
+    button.danger { background: #b91c1c; border-color: #b91c1c; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
     #msg { font-size: 13px; margin-top: 8px; }
+    .state { font-size: 13px; padding: 8px 10px; border-radius: 6px; background: #f1f5f9; margin-bottom: 8px; }
     pre { white-space: pre-wrap; word-break: break-word; background: #0f172a; color: #e2e8f0; padding: 12px; border-radius: 8px; font-size: 12px; }
     a { color: #2563eb; }
   </style>
 </head>
 <body>
   <h1>Bangla Voice Intake</h1>
-  <p class="muted">Uploads are validated as real audio containers and authenticated as a verified customer. The default transcriber is intentionally unavailable: no transcript is invented, no mutation is performed, and the user is asked to resend as text. If manual text is supplied with the audio, the normal signed agent workflow is exercised.</p>
+  <p class="muted">Record with the microphone or upload an existing audio file. When a transcription provider is configured, the validated audio is converted to text. You can always review/edit the transcript, and nothing is submitted to the authenticated agent workflow until you explicitly confirm it.</p>
+
+  <div id="capability" class="banner">Checking transcription capability…</div>
 
   <div class="card">
+    <h2>1. Customer authentication</h2>
     <div class="row">
       <div><label for="tenant">Tenant</label><input id="tenant" placeholder="aurora" /></div>
       <div><label for="phone">Verified phone</label><input id="phone" placeholder="+8801711000001" /></div>
@@ -40,16 +51,33 @@
           <option value="en">en</option>
         </select>
       </div>
-      <div><label for="audio">WAV / OGG / MP3 / WebM / M4A</label><input id="audio" type="file" accept="audio/*" /></div>
     </div>
-    <div style="margin-top:10px;">
-      <label for="manualText">Optional manual text fallback (if transcription is unavailable)</label>
-      <textarea id="manualText" placeholder="e.g. Amar order ORD-1001 er status ki?"></textarea>
+  </div>
+
+  <div class="card">
+    <h2>2. Record or upload audio</h2>
+    <p class="muted">Accepted formats: WAV, OGG, MP3, WebM, M4A. The file signature and declared type are validated by the server.</p>
+    <div class="row">
+      <div><label for="audio">Existing audio file</label><input id="audio" type="file" accept="audio/wav,audio/ogg,audio/mpeg,audio/webm,audio/mp4,audio/*" /></div>
+      <button type="button" id="recordBtn" class="secondary">Start microphone recording</button>
+      <button type="button" id="stopBtn" class="danger" disabled>Stop recording</button>
     </div>
+    <audio id="audioPreview" controls style="display:none;max-width:100%;margin-top:10px;"></audio>
+    <div id="recordStatus" class="muted" style="margin-top:8px;"></div>
+    <div class="row" style="margin-top:12px;">
+      <button type="button" id="transcribeBtn">Upload &amp; transcribe</button>
+      <span class="muted">This only validates/transcribes audio. It does not submit a customer request.</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>3. Review or edit transcript, then confirm</h2>
+    <div id="transcriptState" class="state">Upload or record audio first. The transcript will appear here for editing after transcription (or you can type it manually if transcription is unavailable).</div>
+    <label for="transcript">Transcript (editable)</label>
+    <textarea id="transcript" disabled placeholder="Transcript will appear here after transcription. If automatic transcription is unavailable, type or paste the customer's message here, review it, and confirm."></textarea>
     <div class="row" style="margin-top:10px;">
-      <button type="button" id="submit">Submit voice message</button>
-      <a href="/ops/dashboard">Dashboard</a>
-      <a href="/ops/evidence">Evidence review</a>
+      <button type="button" id="confirmBtn" disabled>Confirm transcript &amp; submit</button>
+      <span class="muted">Confirmation submits the text through the authenticated, signed agent workflow. Refund approval/policy controls still apply.</span>
     </div>
     <div id="msg" class="muted"></div>
   </div>
@@ -57,55 +85,278 @@
   <div class="card">
     <strong>Result</strong>
     <pre id="result">No submission yet.</pre>
+    <p class="muted"><a href="/ops/dashboard">Dashboard</a> · <a href="/ops/evidence">Evidence review</a></p>
   </div>
 
   <script>
+    const $ = (id) => document.getElementById(id);
     const msg = (t, err = false) => {
-      const n = document.getElementById('msg');
+      const n = $('msg');
       n.textContent = t;
       n.style.color = err ? '#b91c1c' : '#475569';
     };
-    async function submit() {
-      const tenant = document.getElementById('tenant').value.trim();
-      const phone = document.getElementById('phone').value.trim();
-      const customerId = document.getElementById('customerId').value.trim();
-      const token = document.getElementById('token').value.trim();
-      const seq = document.getElementById('seq').value;
-      const language = document.getElementById('language').value;
-      const file = document.getElementById('audio').files[0];
-      const manualText = document.getElementById('manualText').value.trim();
-      if (!tenant || !phone || !customerId || !token || !file) {
-        msg('tenant, verified phone, customer id, customer token, and audio are required', true);
+    let selectedAudio = null;
+    let previewUrl = null;
+    let mediaRecorder = null;
+    let mediaStream = null;
+    let chunks = [];
+    let voiceId = null;
+    let submitted = false;
+    let busy = false;
+
+    const micSupported = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
+    if (!micSupported) {
+      $('recordBtn').disabled = true;
+      $('recordStatus').textContent = 'Microphone recording is not supported in this browser. File upload remains available.';
+    }
+
+    function updateConfirmState() {
+      $('confirmBtn').disabled = !voiceId || !$('transcript').value.trim() || busy || submitted;
+      $('transcribeBtn').disabled = busy;
+    }
+
+    function setAudioFile(file) {
+      if (!file) {
+        selectedAudio = null;
+        $('audioPreview').style.display = 'none';
         return;
       }
+      selectedAudio = file;
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      previewUrl = URL.createObjectURL(file);
+      const preview = $('audioPreview');
+      preview.src = previewUrl;
+      preview.style.display = 'block';
+    }
+
+    function invalidateIntake() {
+      if (busy) return;
+      voiceId = null;
+      submitted = false;
+      $('transcript').value = '';
+      $('transcript').disabled = true;
+      $('transcriptState').textContent = 'Upload or record audio first. The transcript will appear here for editing after transcription (or you can type it manually if transcription is unavailable).';
+      $('result').textContent = 'No submission yet.';
+      updateConfirmState();
+    }
+
+    async function loadCapabilities() {
+      const box = $('capability');
+      try {
+        const res = await fetch('/api/voice/capabilities');
+        const data = await res.json();
+        if (!res.ok) {
+          box.className = 'banner unavailable';
+          box.textContent = `Unable to check transcription capability (${res.status}). Manual transcript review is still available after audio upload.`;
+          return;
+        }
+        const provider = data.transcription_model
+          ? `${data.transcription_provider} (${data.transcription_model})`
+          : data.transcription_provider;
+        if (data.transcription_available) {
+          box.className = 'banner available';
+          box.textContent = `Automatic transcription available via ${provider}. ${data.message}`;
+        } else {
+          box.className = 'banner unavailable';
+          box.textContent = `Automatic transcription unavailable (${data.unavailable_reason}). ${data.message}`;
+        }
+      } catch (err) {
+        box.className = 'banner unavailable';
+        box.textContent = 'Unable to check transcription capability. Manual transcript review is still available after audio upload.';
+      }
+    }
+
+    $('audio').addEventListener('change', (event) => {
+      const file = event.target.files[0];
+      setAudioFile(file || null);
+      $('recordStatus').textContent = file ? `Selected file: ${file.name} (${file.type || 'unknown type'}, ${file.size} bytes)` : '';
+      invalidateIntake();
+    });
+
+    for (const id of ['tenant', 'phone', 'customerId', 'token', 'seq', 'language']) {
+      $(id).addEventListener('input', invalidateIntake);
+      $(id).addEventListener('change', invalidateIntake);
+    }
+
+    function preferredRecordingMime() {
+      const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
+      if (!window.MediaRecorder.isTypeSupported) return '';
+      return candidates.find((mime) => MediaRecorder.isTypeSupported(mime)) || '';
+    }
+
+    function recordingExtension(mime) {
+      if (mime.includes('ogg')) return 'ogg';
+      if (mime.includes('mp4')) return 'm4a';
+      if (mime.includes('wav')) return 'wav';
+      return 'webm';
+    }
+
+    $('recordBtn').addEventListener('click', async () => {
+      if (!micSupported) return;
+      try {
+        mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const mime = preferredRecordingMime();
+        mediaRecorder = mime ? new MediaRecorder(mediaStream, { mimeType: mime }) : new MediaRecorder(mediaStream);
+        chunks = [];
+        mediaRecorder.ondataavailable = (event) => {
+          if (event.data && event.data.size > 0) chunks.push(event.data);
+        };
+        mediaRecorder.onstop = () => {
+          const type = mediaRecorder.mimeType || mime || 'audio/webm';
+          const blob = new Blob(chunks, { type });
+          const ext = recordingExtension(type);
+          const file = new File([blob], `microphone-recording.${ext}`, { type });
+          setAudioFile(file);
+          $('recordStatus').textContent = `Microphone recording ready: ${file.name} (${type}, ${file.size} bytes). Review it, then click Upload & transcribe.`;
+          if (mediaStream) {
+            mediaStream.getTracks().forEach((track) => track.stop());
+            mediaStream = null;
+          }
+          $('recordBtn').disabled = false;
+          $('stopBtn').disabled = true;
+          invalidateIntake();
+        };
+        mediaRecorder.start();
+        invalidateIntake();
+        $('recordBtn').disabled = true;
+        $('stopBtn').disabled = false;
+        $('recordStatus').textContent = 'Recording… click Stop recording when finished.';
+      } catch (err) {
+        $('recordStatus').textContent = 'Microphone permission/recording failed. File upload remains available.';
+        $('recordBtn').disabled = false;
+        $('stopBtn').disabled = true;
+        if (mediaStream) {
+          mediaStream.getTracks().forEach((track) => track.stop());
+          mediaStream = null;
+        }
+      }
+    });
+
+    $('stopBtn').addEventListener('click', () => {
+      if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+        mediaRecorder.stop();
+      }
+    });
+
+    async function transcribeAudio() {
+      const tenant = $('tenant').value.trim();
+      const phone = $('phone').value.trim();
+      const customerId = $('customerId').value.trim();
+      const token = $('token').value.trim();
+      const seq = $('seq').value;
+      const language = $('language').value;
+      if (!tenant || !phone || !customerId || !token) {
+        msg('tenant, verified phone, customer id, and customer token are required', true);
+        return;
+      }
+      if (!selectedAudio) {
+        msg('Record audio with the microphone or choose an audio file first.', true);
+        return;
+      }
+      busy = true;
+      submitted = false;
+      updateConfirmState();
+      msg('Uploading and transcribing audio…');
       const fd = new FormData();
       fd.append('tenant', tenant);
       fd.append('from', phone);
       fd.append('customer_id', customerId);
       fd.append('seq', seq);
       fd.append('language', language);
-      if (manualText) fd.append('manual_text', manualText);
-      fd.append('audio', file);
-      msg('Uploading…');
-      const res = await fetch('/api/voice/intake', {
-        method: 'POST',
-        headers: { 'X-Customer-Auth-Token': token },
-        body: fd,
-      });
-      let data = {};
-      try { data = await res.json(); } catch (_) {}
-      document.getElementById('result').textContent = JSON.stringify(data, null, 2);
-      if (!res.ok) {
-        msg(data.detail || `Request failed (${res.status})`, true);
-        return;
-      }
-      if (data.status === 'manual_text_required') {
-        msg(`No transcript available (${data.transcription_status}). Paste the customer's text into the manual fallback field and submit again.`, true);
-      } else {
-        msg(`Processed voice intake ${data.voice_id || ''}`);
+      fd.append('audio', selectedAudio, selectedAudio.name || 'audio');
+      try {
+        const res = await fetch('/api/voice/intake', {
+          method: 'POST',
+          headers: { 'X-Customer-Auth-Token': token },
+          body: fd,
+        });
+        let data = {};
+        try { data = await res.json(); } catch (_) {}
+        $('result').textContent = JSON.stringify(data, null, 2);
+        if (!res.ok) {
+          voiceId = null;
+          $('transcript').disabled = true;
+          msg(data.detail || `Upload/transcription failed (${res.status})`, true);
+          return;
+        }
+        voiceId = data.voice_id;
+        $('transcript').disabled = false;
+        $('transcript').value = data.transcript || '';
+        if (data.transcript) {
+          $('transcriptState').textContent =
+            `Transcript ready (${data.transcription_status}, provider: ${data.transcription_provider || 'unknown'}). ` +
+            'Review and edit it as needed, then click Confirm transcript & submit.';
+          msg('Review or edit the transcript, then confirm to submit.');
+        } else {
+          $('transcriptState').textContent =
+            `Automatic transcription ${data.transcription_status} (${data.transcription_reason || 'unavailable'}). ` +
+            'No action has been taken. Enter or edit the transcript manually, review it, and click Confirm transcript & submit.';
+          msg('Automatic transcription is unavailable. Enter/edit the transcript manually, then confirm.', true);
+          $('transcript').focus();
+        }
+      } catch (err) {
+        msg('Upload/transcription request failed. No submission was made.', true);
+      } finally {
+        busy = false;
+        updateConfirmState();
       }
     }
-    document.getElementById('submit').addEventListener('click', submit);
+
+    async function confirmTranscript() {
+      if (!voiceId) {
+        msg('Upload and transcribe audio first.', true);
+        return;
+      }
+      const transcript = $('transcript').value.trim();
+      if (!transcript) {
+        msg('Transcript must not be empty before confirmation.', true);
+        return;
+      }
+      const tenant = $('tenant').value.trim();
+      const phone = $('phone').value.trim();
+      const customerId = $('customerId').value.trim();
+      const token = $('token').value.trim();
+      busy = true;
+      updateConfirmState();
+      msg('Confirming transcript and submitting through the authenticated agent workflow…');
+      try {
+        const res = await fetch('/api/voice/confirm', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Customer-Auth-Token': token,
+          },
+          body: JSON.stringify({
+            voice_id: voiceId,
+            tenant,
+            from: phone,
+            customer_id: customerId,
+            transcript,
+          }),
+        });
+        let data = {};
+        try { data = await res.json(); } catch (_) {}
+        $('result').textContent = JSON.stringify(data, null, 2);
+        if (!res.ok) {
+          msg(data.detail || `Confirmation failed (${res.status})`, true);
+          return;
+        }
+        submitted = true;
+        $('transcriptState').textContent = `Confirmed and submitted (action_status: ${data.action_status || 'unknown'}).`;
+        msg(`Confirmed and processed${data.voice_id ? ` for ${data.voice_id}` : ''}.`);
+      } catch (err) {
+        msg('Confirmation request failed. Check the result/audit before retrying.', true);
+      } finally {
+        busy = false;
+        updateConfirmState();
+      }
+    }
+
+    $('transcript').addEventListener('input', updateConfirmState);
+    $('transcribeBtn').addEventListener('click', transcribeAudio);
+    $('confirmBtn').addEventListener('click', confirmTranscript);
+    loadCapabilities();
+    updateConfirmState();
   </script>
 </body>
 </html>

@@ -127,6 +127,7 @@
         metrics.appendChild(metric('Failures', `${b.failures} (${(b.failure_rate * 100).toFixed(1)}%)`));
         metrics.appendChild(metric('Pending approvals', b.pending_approvals));
         metrics.appendChild(metric('Manual refunds', b.manual_refund_reviews));
+        metrics.appendChild(metric('Failed refunds', b.failed_refunds ?? 0));
         metrics.appendChild(metric('Open handovers', b.open_handovers));
         metrics.appendChild(metric('Pending evidence', b.pending_evidence_reviews));
         metrics.appendChild(metric('Voice manual text', b.voice_manual_text_fallbacks));
