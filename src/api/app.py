@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from pydantic import AliasChoices, BaseModel, Field, ValidationError
 from sqlalchemy import delete, desc, func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -162,6 +162,48 @@ def create_app(
     app.state.session_factory = session_factory
     app.state.refund_service = refund_svc
     app.state.agent_service = agent_svc
+
+    @app.get("/", response_class=HTMLResponse)
+    def root_landing() -> HTMLResponse:
+        return HTMLResponse(
+            content="""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>RetailOps Safe Support Agent</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 780px; margin: 40px auto; padding: 0 18px; background: #f8fafc; color: #0f172a; line-height: 1.5; }
+    .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 20px 24px; margin-bottom: 16px; }
+    h1 { margin: 0 0 6px; font-size: 24px; }
+    .muted { color: #475569; font-size: 14px; margin: 0; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin-top: 14px; }
+    a.link { display: block; padding: 12px 14px; border: 1px solid #cbd5e1; border-radius: 8px; text-decoration: none; color: #0f172a; background: #f8fafc; font-weight: 600; }
+    a.link:hover { border-color: #2563eb; background: #eff6ff; color: #1d4ed8; }
+    a.link small { display: block; font-weight: 400; color: #64748b; margin-top: 2px; font-size: 12px; }
+    code { background: #f1f5f9; padding: 2px 6px; border-radius: 4px; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>RetailOps Safe Support Agent</h1>
+    <p class="muted">Multi-brand AI support agent for <strong>Aurora</strong>, <strong>ByteKart</strong>, and <strong>GreenLeaf</strong> (Bangla, English, Banglish). API webhook: <code>POST /webhook</code> (HMAC-signed).</p>
+    <div class="grid">
+      <a class="link" href="/docs">API Documentation<small>Interactive Swagger UI (<code>/docs</code>)</small></a>
+      <a class="link" href="/health">Health Check<small>DB dialect &amp; LLM mode (<code>/health</code>)</small></a>
+      <a class="link" href="/approvals">Refund Approvals<small>Human queue &gt; BDT 2,000 (<code>/approvals</code>)</small></a>
+      <a class="link" href="/ops/dashboard">Operations Dashboard<small>Per-brand metrics &amp; alerts (<code>/ops/dashboard</code>)</small></a>
+      <a class="link" href="/ops/evidence">Evidence Review<small>Damaged-item photo intake (<code>/ops/evidence</code>)</small></a>
+      <a class="link" href="/ops/voice">Voice Intake<small>Bangla voice-to-text flow (<code>/ops/voice</code>)</small></a>
+    </div>
+  </div>
+</body>
+</html>"""
+        )
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    def favicon() -> Response:
+        return Response(status_code=204)
 
     @app.get("/health")
     def health() -> dict[str, Any]:
