@@ -1,0 +1,750 @@
+{
+  "source_file": "FDE data pack/fde-data-pack/orders.csv",
+  "physical_line_count": 186,
+  "header_lines": 1,
+  "csv_data_row_count": 185,
+  "counts_by_classification": {
+    "clean": 20,
+    "duplicate_exact": 1,
+    "fixed": 136,
+    "rejected": 1,
+    "undecided_quarantine": 27
+  },
+  "unique_composite_keys": 184,
+  "unique_loaded_orders_excluding_rejected_and_conflicts": 183,
+  "counts_by_tenant": {
+    "aurora": 63,
+    "bytekart": 61,
+    "greenleaf": 61
+  },
+  "counts_by_status_raw": {
+    "<blank>": 27,
+    "cancelled": 25,
+    "delivered": 54,
+    "packed": 19,
+    "placed": 31,
+    "shipped": 29
+  },
+  "counts_by_payment": {
+    "COD": 60,
+    "bKash": 62,
+    "card": 63
+  },
+  "phone_format_counts": {
+    "+880...": 51,
+    "017XX-XXXXXX": 48,
+    "017XXXXXXXX": 51,
+    "880...": 35
+  },
+  "date_format_counts": {
+    "D Mon YYYY": 46,
+    "DD/MM/YYYY": 61,
+    "YYYY-MM-DD": 77,
+    "invalid:31/11/2026": 1
+  },
+  "cross_tenant_order_id_collision_count": 61,
+  "cross_tenant_order_ids_sample": [
+    "ORD-1000",
+    "ORD-1001",
+    "ORD-1002",
+    "ORD-1003",
+    "ORD-1004",
+    "ORD-1005",
+    "ORD-1006",
+    "ORD-1007",
+    "ORD-1008",
+    "ORD-1009",
+    "...",
+    "ORD-1059",
+    "ORD-2001"
+  ],
+  "exact_duplicate_groups": [
+    {
+      "tenant": "aurora",
+      "order_id": "ORD-1010",
+      "physical_lines": [
+        12,
+        182
+      ],
+      "csv_data_rows": [
+        11,
+        181
+      ],
+      "records": [
+        {
+          "order_id": "ORD-1010",
+          "tenant": "aurora",
+          "phone": "+8801742301241",
+          "item": "Cotton kurti",
+          "qty": "2",
+          "total_bdt": "2900",
+          "order_date": "2026-12-02",
+          "status": "",
+          "payment": "card"
+        },
+        {
+          "order_id": "ORD-1010",
+          "tenant": "aurora",
+          "phone": "+8801742301241",
+          "item": "Cotton kurti",
+          "qty": "2",
+          "total_bdt": "2900",
+          "order_date": "2026-12-02",
+          "status": "",
+          "payment": "card"
+        }
+      ],
+      "note": "All raw fields match identically; kept 1 canonical record with full line provenance."
+    }
+  ],
+  "conflicting_duplicate_groups": [],
+  "potential_near_duplicate_groups": [
+    {
+      "tenant": "bytekart",
+      "phone_normalized": "+8801763241552",
+      "item": "27-inch monitor",
+      "qty": 3,
+      "total_bdt": 73500,
+      "order_date": "2026-12-05",
+      "order_ids": [
+        "ORD-1014",
+        "ORD-1015"
+      ],
+      "physical_lines": [
+        76,
+        77
+      ],
+      "csv_data_rows": [
+        75,
+        76
+      ],
+      "statuses": [
+        "<blank>",
+        "<blank>"
+      ],
+      "note": "Different order_ids with identical customer phone, item, qty, total, and date; retained separately and flagged for ops review."
+    },
+    {
+      "tenant": "bytekart",
+      "phone_normalized": "+8801768202938",
+      "item": "Wireless earbuds",
+      "qty": 2,
+      "total_bdt": 4700,
+      "order_date": "2026-12-17",
+      "order_ids": [
+        "ORD-1050",
+        "ORD-1056"
+      ],
+      "physical_lines": [
+        112,
+        118
+      ],
+      "csv_data_rows": [
+        111,
+        117
+      ],
+      "statuses": [
+        "delivered",
+        "delivered"
+      ],
+      "note": "Different order_ids with identical customer phone, item, qty, total, and date; retained separately and flagged for ops review."
+    }
+  ],
+  "rejected_rows": [
+    {
+      "physical_line": 72,
+      "csv_data_row": 71,
+      "tenant": "bytekart",
+      "order_id": "ORD-1010",
+      "reasons": [
+        "invalid_calendar_date:31/11/2026"
+      ],
+      "raw": {
+        "order_id": "ORD-1010",
+        "tenant": "bytekart",
+        "phone": "01753464097",
+        "item": "Power bank",
+        "qty": "3",
+        "total_bdt": "4800",
+        "order_date": "31/11/2026",
+        "status": "delivered",
+        "payment": "COD"
+      }
+    }
+  ],
+  "undecided_quarantine_rows": [
+    {
+      "physical_line": 7,
+      "csv_data_row": 6,
+      "tenant": "aurora",
+      "order_id": "ORD-1005",
+      "reasons": [
+        "non_positive_total_bdt:-13600"
+      ],
+      "raw": {
+        "order_id": "ORD-1005",
+        "tenant": "aurora",
+        "phone": "01763-241552",
+        "item": "Jamdani saree",
+        "qty": "2",
+        "total_bdt": "-13600",
+        "order_date": "2026-12-20",
+        "status": "placed",
+        "payment": "bKash"
+      }
+    },
+    {
+      "physical_line": 12,
+      "csv_data_row": 11,
+      "tenant": "aurora",
+      "order_id": "ORD-1010",
+      "reasons": [
+        "blank_status"
+      ],
+      "raw": {
+        "order_id": "ORD-1010",
+        "tenant": "aurora",
+        "phone": "+8801742301241",
+        "item": "Cotton kurti",
+        "qty": "2",
+        "total_bdt": "2900",
+        "order_date": "2026-12-02",
+        "status": "",
+        "payment": "card"
+      }
+    },
+    {
+      "physical_line": 14,
+      "csv_data_row": 13,
+      "tenant": "aurora",
+      "order_id": "ORD-1012",
+      "reasons": [
+        "blank_status"
+      ],
+      "raw": {
+        "order_id": "ORD-1012",
+        "tenant": "aurora",
+        "phone": "8801716252221",
+        "item": "Denim jacket",
+        "qty": "2",
+        "total_bdt": "5800",
+        "order_date": "05/12/2026",
+        "status": "",
+        "payment": "card"
+      }
+    },
+    {
+      "physical_line": 25,
+      "csv_data_row": 24,
+      "tenant": "aurora",
+      "order_id": "ORD-1023",
+      "reasons": [
+        "blank_status"
+      ],
+      "raw": {
+        "order_id": "ORD-1023",
+        "tenant": "aurora",
+        "phone": "01717784483",
+        "item": "Denim jacket",
+        "qty": "2",
+        "total_bdt": "5800",
+        "order_date": "09/12/2026",
+        "status": "",
+        "payment": "bKash"
+      }
+    },
+    {
+      "physical_line": 34,
+      "csv_data_row": 33,
+      "tenant": "aurora",
+      "order_id": "ORD-1032",
+      "reasons": [
+        "blank_status"
+      ],
+      "raw": {
+        "order_id": "ORD-1032",
+        "tenant": "aurora",
+        "phone": "01739-962626",
+        "item": "Cotton kurti",
+        "qty": "2",
+        "total_bdt": "2900",
+        "order_date": "2026-12-11",
+        "status": "",
+        "payment": "COD"
+      }
+    },
+    {
+      "physical_line": 36,
+      "csv_data_row": 35,
+      "tenant": "aurora",
+      "order_id": "ORD-1034",
+      "reasons": [
+        "blank_status"
+      ],
+      "raw": {
+        "order_id": "ORD-1034",
+        "tenant": "aurora",
+        "phone": "01748-870700",
+        "item": "Jamdani saree",
+        "qty": "3",
+        "total_bdt": "20400",
+        "order_date": "5 Dec 2026",
+        "status": "",
+        "payment": "card"
+      }
+    },
+    {
+      "physical_line": 47,
+      "csv_data_row": 46,
+      "tenant": "aurora",
+      "order_id": "ORD-1045",
+      "reasons": [
+        "blank_status"
+      ],
+      "raw": {
+        "order_id": "ORD-1045",
+        "tenant": "aurora",
+        "phone": "+8801787457446",
+        "item": "Jamdani saree",
+        "qty": "2",
+        "total_bdt": "13600",
+        "order_date": "17 Dec 2026",
+        "status": "",
+        "payment": "card"
+      }
+    },
+    {
+      "physical_line": 48,
+      "csv_data_row": 47,
+      "tenant": "aurora",
+      "order_id": "ORD-1046",
+      "reasons": [
+        "blank_status"
+      ],
+      "raw": {
+        "order_id": "ORD-1046",
+        "tenant": "aurora",
+        "phone": "+8801788248519",
+        "item": "Denim jacket",
+        "qty": "2",
+        "total_bdt": "5800",
+        "order_date": "2026-12-18",
+        "status": "",
+        "payment": "COD"
+      }
+    },
+    {
+      "physical_line": 50,
+      "csv_data_row": 49,
+      "tenant": "aurora",
+      "order_id": "ORD-1048",
+      "reasons": [
+        "blank_status"
+      ],
+      "raw": {
+        "order_id": "ORD-1048",
+        "tenant": "aurora",
+        "phone": "8801788220482",
+        "item": "Cotton kurti",
+        "qty": "3",
+        "total_bdt": "4350",
+        "order_date": "2026-12-10",
+        "status": "",
+        "payment": "bKash"
+      }
+    },
+    {
+      "physical_line": 58,
+      "csv_data_row": 57,
+      "tenant": "aurora",
+      "order_id": "ORD-1056",
+      "reasons": [
+        "blank_status"
+      ],
+      "raw": {
+        "order_id": "ORD-1056",
+        "tenant": "aurora",
+        "phone": "01778-106871",
+        "item": "Jamdani saree",
+        "qty": "1",
+        "total_bdt": "6800",
+        "order_date": "2026-12-09",
+        "status": "",
+        "payment": "bKash"
+      }
+    },
+    {
+      "physical_line": 76,
+      "csv_data_row": 75,
+      "tenant": "bytekart",
+      "order_id": "ORD-1014",
+      "reasons": [
+        "blank_status"
+      ],
+      "raw": {
+        "order_id": "ORD-1014",
+        "tenant": "bytekart",
+        "phone": "01763-241552",
+        "item": "27-inch monitor",
+        "qty": "3",
+        "total_bdt": "73500",
+        "order_date": "2026-12-05",
+        "status": "",
+        "payment": "card"
+      }
+    },
+    {
+      "physical_line": 77,
+      "csv_data_row": 76,
+      "tenant": "bytekart",
+      "order_id": "ORD-1015",
+      "reasons": [
+        "blank_status"
+      ],
+      "raw": {
+        "order_id": "ORD-1015",
+        "tenant": "bytekart",
+        "phone": "01763241552",
+        "item": "27-inch monitor",
+        "qty": "3",
+        "total_bdt": "73500",
+        "order_date": "5 Dec 2026",
+        "status": "",
+        "payment": "card"
+      }
+    },
+    {
+      "physical_line": 82,
+      "csv_data_row": 81,
+      "tenant": "bytekart",
+      "order_id": "ORD-1020",
+      "reasons": [
+        "blank_status"
+      ],
+      "raw": {
+        "order_id": "ORD-1020",
+        "tenant": "bytekart",
+        "phone": "+8801766126116",
+        "item": "27-inch monitor",
+        "qty": "2",
+        "total_bdt": "49000",
+        "order_date": "2026-12-09",
+        "status": "",
+        "payment": "card"
+      }
+    },
+    {
+      "physical_line": 83,
+      "csv_data_row": 82,
+      "tenant": "bytekart",
+      "order_id": "ORD-1021",
+      "reasons": [
+        "blank_status"
+      ],
+      "raw": {
+        "order_id": "ORD-1021",
+        "tenant": "bytekart",
+        "phone": "01726616417",
+        "item": "Wireless earbuds",
+        "qty": "1",
+        "total_bdt": "2350",
+        "order_date": "15/12/2026",
+        "status": "",
+        "payment": "COD"
+      }
+    },
+    {
+      "physical_line": 94,
+      "csv_data_row": 93,
+      "tenant": "bytekart",
+      "order_id": "ORD-1032",
+      "reasons": [
+        "blank_status"
+      ],
+      "raw": {
+        "order_id": "ORD-1032",
+        "tenant": "bytekart",
+        "phone": "01739962626",
+        "item": "Power bank",
+        "qty": "1",
+        "total_bdt": "1600",
+        "order_date": "11/12/2026",
+        "status": "",
+        "payment": "bKash"
+      }
+    },
+    {
+      "physical_line": 96,
+      "csv_data_row": 95,
+      "tenant": "bytekart",
+      "order_id": "ORD-1034",
+      "reasons": [
+        "blank_status"
+      ],
+      "raw": {
+        "order_id": "ORD-1034",
+        "tenant": "bytekart",
+        "phone": "01719375836",
+        "item": "27-inch monitor",
+        "qty": "1",
+        "total_bdt": "24500",
+        "order_date": "12/12/2026",
+        "status": "",
+        "payment": "COD"
+      }
+    },
+    {
+      "physical_line": 98,
+      "csv_data_row": 97,
+      "tenant": "bytekart",
+      "order_id": "ORD-1036",
+      "reasons": [
+        "blank_status"
+      ],
+      "raw": {
+        "order_id": "ORD-1036",
+        "tenant": "bytekart",
+        "phone": "01794212661",
+        "item": "27-inch monitor",
+        "qty": "2",
+        "total_bdt": "49000",
+        "order_date": "07/12/2026",
+        "status": "",
+        "payment": "card"
+      }
+    },
+    {
+      "physical_line": 109,
+      "csv_data_row": 108,
+      "tenant": "bytekart",
+      "order_id": "ORD-1047",
+      "reasons": [
+        "blank_status"
+      ],
+      "raw": {
+        "order_id": "ORD-1047",
+        "tenant": "bytekart",
+        "phone": "01715032582",
+        "item": "27-inch monitor",
+        "qty": "3",
+        "total_bdt": "73500",
+        "order_date": "17 Dec 2026",
+        "status": "",
+        "payment": "COD"
+      }
+    },
+    {
+      "physical_line": 111,
+      "csv_data_row": 110,
+      "tenant": "bytekart",
+      "order_id": "ORD-1049",
+      "reasons": [
+        "blank_status"
+      ],
+      "raw": {
+        "order_id": "ORD-1049",
+        "tenant": "bytekart",
+        "phone": "01787-457446",
+        "item": "Wireless earbuds",
+        "qty": "1",
+        "total_bdt": "2350",
+        "order_date": "14 Dec 2026",
+        "status": "",
+        "payment": "bKash"
+      }
+    },
+    {
+      "physical_line": 130,
+      "csv_data_row": 129,
+      "tenant": "greenleaf",
+      "order_id": "ORD-1008",
+      "reasons": [
+        "blank_status"
+      ],
+      "raw": {
+        "order_id": "ORD-1008",
+        "tenant": "greenleaf",
+        "phone": "01794212661",
+        "item": "Chinigura rice 5kg",
+        "qty": "2",
+        "total_bdt": "1640",
+        "order_date": "12/12/2026",
+        "status": "",
+        "payment": "bKash"
+      }
+    },
+    {
+      "physical_line": 137,
+      "csv_data_row": 136,
+      "tenant": "greenleaf",
+      "order_id": "ORD-1015",
+      "reasons": [
+        "blank_status"
+      ],
+      "raw": {
+        "order_id": "ORD-1015",
+        "tenant": "greenleaf",
+        "phone": "01766-126116",
+        "item": "Mustard oil 1L",
+        "qty": "3",
+        "total_bdt": "1020",
+        "order_date": "15/12/2026",
+        "status": "",
+        "payment": "COD"
+      }
+    },
+    {
+      "physical_line": 138,
+      "csv_data_row": 137,
+      "tenant": "greenleaf",
+      "order_id": "ORD-1016",
+      "reasons": [
+        "blank_status"
+      ],
+      "raw": {
+        "order_id": "ORD-1016",
+        "tenant": "greenleaf",
+        "phone": "+8801722175294",
+        "item": "Chinigura rice 5kg",
+        "qty": "2",
+        "total_bdt": "1640",
+        "order_date": "2026-12-06",
+        "status": "",
+        "payment": "card"
+      }
+    },
+    {
+      "physical_line": 152,
+      "csv_data_row": 151,
+      "tenant": "greenleaf",
+      "order_id": "ORD-1030",
+      "reasons": [
+        "blank_status"
+      ],
+      "raw": {
+        "order_id": "ORD-1030",
+        "tenant": "greenleaf",
+        "phone": "01783-960310",
+        "item": "Honey 500g",
+        "qty": "3",
+        "total_bdt": "1950",
+        "order_date": "2026-12-07",
+        "status": "",
+        "payment": "card"
+      }
+    },
+    {
+      "physical_line": 162,
+      "csv_data_row": 161,
+      "tenant": "greenleaf",
+      "order_id": "ORD-1040",
+      "reasons": [
+        "blank_status"
+      ],
+      "raw": {
+        "order_id": "ORD-1040",
+        "tenant": "greenleaf",
+        "phone": "01762-992312",
+        "item": "Mustard oil 1L",
+        "qty": "1",
+        "total_bdt": "340",
+        "order_date": "2026-12-10",
+        "status": "",
+        "payment": "COD"
+      }
+    },
+    {
+      "physical_line": 164,
+      "csv_data_row": 163,
+      "tenant": "greenleaf",
+      "order_id": "ORD-1042",
+      "reasons": [
+        "blank_status"
+      ],
+      "raw": {
+        "order_id": "ORD-1042",
+        "tenant": "greenleaf",
+        "phone": "01738-816302",
+        "item": "Chinigura rice 5kg",
+        "qty": "3",
+        "total_bdt": "2460",
+        "order_date": "13 Dec 2026",
+        "status": "",
+        "payment": "bKash"
+      }
+    },
+    {
+      "physical_line": 166,
+      "csv_data_row": 165,
+      "tenant": "greenleaf",
+      "order_id": "ORD-1044",
+      "reasons": [
+        "blank_status"
+      ],
+      "raw": {
+        "order_id": "ORD-1044",
+        "tenant": "greenleaf",
+        "phone": "01738816302",
+        "item": "Chinigura rice 5kg",
+        "qty": "1",
+        "total_bdt": "820",
+        "order_date": "8 Dec 2026",
+        "status": "",
+        "payment": "card"
+      }
+    },
+    {
+      "physical_line": 174,
+      "csv_data_row": 173,
+      "tenant": "greenleaf",
+      "order_id": "ORD-1052",
+      "reasons": [
+        "blank_status"
+      ],
+      "raw": {
+        "order_id": "ORD-1052",
+        "tenant": "greenleaf",
+        "phone": "01716480894",
+        "item": "Mustard oil 1L",
+        "qty": "3",
+        "total_bdt": "1020",
+        "order_date": "2026-12-05",
+        "status": "",
+        "payment": "bKash"
+      }
+    }
+  ],
+  "undecided_blank_status_unique_orders": 26,
+  "undecided_blank_status_raw_rows": 27,
+  "unit_price_consistency": {
+    "aurora:Cotton kurti": {
+      "1450": 18
+    },
+    "aurora:Denim jacket": {
+      "2900": 22
+    },
+    "aurora:Jamdani saree": {
+      "6800": 21
+    },
+    "bytekart:27-inch monitor": {
+      "24500": 23
+    },
+    "bytekart:Power bank": {
+      "1600": 21
+    },
+    "bytekart:Wireless earbuds": {
+      "2350": 17
+    },
+    "greenleaf:Chinigura rice 5kg": {
+      "820": 23
+    },
+    "greenleaf:Honey 500g": {
+      "650": 18
+    },
+    "greenleaf:Mustard oil 1L": {
+      "340": 20
+    }
+  },
+  "identity_note": "Normalized phone numbers are stored strictly as unverified lookup attributes. No customers were silently merged based on phone numbers during ingestion.",
+  "batch_id": "ing_776fe4f53c654449b0b90c1e6d1d6b5e"
+}

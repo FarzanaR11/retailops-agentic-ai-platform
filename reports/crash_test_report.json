@@ -1,0 +1,35 @@
+{
+  "environment": "local test run (temporary SQLite DB; not live/cloud)",
+  "payment_provider": "ControllablePaymentServer (commit-then-delayed-response simulator mirroring mock_payments.py order)",
+  "webhook_auth": "signed HMAC v2 request with explicitly verified test identity",
+  "app_crash_test": {
+    "signal": "SIGKILL (kill -9) while app blocked mid-POST after provider commit",
+    "killed_pid": 391848,
+    "post_calls_sent_total": 1,
+    "provider_refunds_total": 1,
+    "reconciled_status_after_restart": "SUCCEEDED",
+    "provider_refund_id": "bf3ec24d70e148f2b4bf8fafe6b64e9b",
+    "ever_ambiguous": true,
+    "duplicate_payout": false,
+    "lifecycle_transitions": [
+      "None->DRAFT",
+      "DRAFT->APPROVED",
+      "APPROVED->SENDING",
+      "SENDING->AMBIGUOUS_RECONCILING",
+      "AMBIGUOUS_RECONCILING->SUCCEEDED"
+    ]
+  },
+  "provider_restart_limitation_test": {
+    "description": "In-memory simulator restarted, erasing DONE and KEYS",
+    "consistency_check": {
+      "status": "divergence_detected",
+      "local_succeeded_count": 1,
+      "provider_count": 0,
+      "missing_from_provider": [
+        "bf3ec24d70e148f2b4bf8fafe6b64e9b"
+      ],
+      "extra_in_provider": []
+    },
+    "note": "Durable reconciliation across a payment-provider restart requires a persistent provider ledger. Our service detects missing previously settled refund IDs and refuses to blindly retry."
+  }
+}

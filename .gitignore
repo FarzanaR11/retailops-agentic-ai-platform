@@ -1,0 +1,20 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+.env
+.env.local
+.pytest_cache/
+.coverage
+htmlcov/
+*.log
+!FDE data pack/fde-data-pack/incident/worker.log
+pgdata/
+.pgserver/
+reports/*.tmp
+dist/
+build/

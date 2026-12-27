@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>RetailOps Evidence Review</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 1200px; margin: 20px auto; padding: 0 16px; background: #f8fafc; color: #0f172a; }
+    h1 { font-size: 22px; margin: 0 0 4px; }
+    .muted { color: #64748b; font-size: 13px; }
+    .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 14px; margin-bottom: 14px; }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; }
+    label { font-size: 12px; color: #475569; display: block; margin-bottom: 4px; }
+    input, button { padding: 7px 10px; border-radius: 6px; border: 1px solid #cbd5e1; font-size: 13px; }
+    button { cursor: pointer; font-weight: 600; background: #2563eb; color: #fff; border-color: #2563eb; }
+    button.accept { background: #059669; border-color: #059669; }
+    button.reject { background: #dc2626; border-color: #dc2626; }
+    button.secondary { background: #fff; color: #0f172a; border-color: #cbd5e1; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { text-align: left; padding: 8px; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
+    .badge { display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 11px; background: #e2e8f0; }
+    #msg { font-size: 13px; margin-top: 8px; }
+    a { color: #2563eb; }
+  </style>
+</head>
+<body>
+  <h1>Damaged-Item Evidence Review</h1>
+  <p class="muted">Evidence is advisory only. Upload/review never authorizes or mutates a refund; the refund lifecycle remains in the core service. No vision provider is configured by default, so uploads go to manual review.</p>
+
+  <div class="card">
+    <div class="row">
+      <div>
+        <label for="token">Approver Token</label>
+        <input id="token" type="password" placeholder="X-Approver-Token" autocomplete="off" />
+      </div>
+      <div>
+        <label for="tenantFilter">Tenant</label>
+        <input id="tenantFilter" placeholder="optional" />
+      </div>
+      <div>
+        <label for="pendingOnly">Pending only</label>
+        <input id="pendingOnly" type="checkbox" checked />
+      </div>
+      <button type="button" id="load">Load Evidence</button>
+      <a href="/ops/dashboard">Dashboard</a> &nbsp; <a href="/ops/voice">Voice intake</a>
+    </div>
+    <div id="msg" class="muted"></div>
+  </div>
+
+  <div class="card">
+    <strong>Upload damaged-item photo (operator demo)</strong>
+    <div class="row" style="margin-top:10px;">
+      <div><label for="upTenant">Tenant</label><input id="upTenant" placeholder="aurora" /></div>
+      <div><label for="upOrder">Order ID</label><input id="upOrder" placeholder="ORD-1001" /></div>
+      <div><label for="upRefund">Refund ID (optional)</label><input id="upRefund" placeholder="ref_..." /></div>
+      <div><label for="upImage">JPEG/PNG/WebP</label><input id="upImage" type="file" accept="image/jpeg,image/png,image/webp" /></div>
+      <button type="button" id="upload">Upload</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <table>
+      <thead>
+        <tr>
+          <th>Evidence</th>
+          <th>Brand / Order</th>
+          <th>Status</th>
+          <th>Vision</th>
+          <th>Review</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody id="rows">
+        <tr><td colspan="6" class="muted">Enter token and load evidence.</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <script>
+    const el = (tag, text, cls) => {
+      const n = document.createElement(tag);
+      if (text !== undefined && text !== null) n.textContent = String(text);
+      if (cls) n.className = cls;
+      return n;
+    };
+    const msg = (t, err=false) => {
+      const n = document.getElementById('msg');
+      n.textContent = t;
+      n.style.color = err ? '#b91c1c' : '#475569';
+    };
+    const authHeaders = () => ({ 'X-Approver-Token': document.getElementById('token').value.trim() });
+    async function load() {
+      const params = new URLSearchParams();
+      const tenant = document.getElementById('tenantFilter').value.trim();
+      if (tenant) params.set('tenant', tenant);
+      if (document.getElementById('pendingOnly').checked) params.set('pending_only', 'true');
+      const res = await fetch('/api/evidence' + (params.toString() ? `?${params}` : ''), { headers: authHeaders() });
+      let data = {};
+      try { data = await res.json(); } catch (_) {}
+      if (!res.ok) { msg(data.detail || 'Request failed', true); return; }
+      msg(`Loaded ${data.count} evidence item(s).`);
+      const tb = document.getElementById('rows');
+      tb.replaceChildren();
+      if (!data.items.length) {
+        const tr = el('tr');
+        const td = el('td', 'No matching evidence.', 'muted');
+        td.colSpan = 6;
+        tr.appendChild(td);
+        tb.appendChild(tr);
+        return;
+      }
+      for (const r of data.items) {
+        const tr = el('tr');
+        const idCell = el('td');
+        idCell.appendChild(el('code', r.evidence_id));
+        idCell.appendChild(el('br'));
+        idCell.appendChild(el('small', r.uploaded_at || '', 'muted'));
+        tr.appendChild(idCell);
+
+        const orderCell = el('td');
+        orderCell.appendChild(el('strong', r.tenant));
+        orderCell.appendChild(document.createTextNode(' / '));
+        orderCell.appendChild(el('code', r.order_id));
+        if (r.refund_id) {
+          orderCell.appendChild(el('br'));
+          orderCell.appendChild(el('small', `refund: ${r.refund_id}`, 'muted'));
+        }
+        tr.appendChild(orderCell);
+
+        const statusCell = el('td');
+        statusCell.appendChild(el('span', r.verification_status || '-', 'badge'));
+        statusCell.appendChild(el('br'));
+        statusCell.appendChild(el('small', `review: ${r.review_status || '-'} · manual: ${r.manual_review_required}`, 'muted'));
+        tr.appendChild(statusCell);
+
+        const visionCell = el('td');
+        visionCell.appendChild(el('div', `${r.vision_status || '-'} · ${r.vision_provider || '-'}`));
+        visionCell.appendChild(el('small', `confidence: ${r.confidence === null || r.confidence === undefined ? 'unknown' : Number(r.confidence).toFixed(2)}${r.vision_reason ? ' · ' + r.vision_reason : ''}`, 'muted'));
+        tr.appendChild(visionCell);
+
+        const reviewCell = el('td');
+        reviewCell.appendChild(el('div', r.reviewed_by || '-'));
+        reviewCell.appendChild(el('small', r.review_reason || '', 'muted'));
+        tr.appendChild(reviewCell);
+
+        const actions = el('td');
+        const view = el('button', 'View image', 'secondary');
+        view.type = 'button';
+        view.addEventListener('click', () => viewImage(r.evidence_id));
+        actions.appendChild(view);
+        if (r.review_status === 'pending') {
+          actions.appendChild(el('br'));
+          const accept = el('button', 'Accept', 'accept');
+          accept.type = 'button';
+          accept.addEventListener('click', () => review(r.evidence_id, 'accepted'));
+          const reject = el('button', 'Reject', 'reject');
+          reject.type = 'button';
+          reject.style.marginLeft = '6px';
+          reject.addEventListener('click', () => review(r.evidence_id, 'rejected'));
+          actions.appendChild(accept);
+          actions.appendChild(reject);
+        } else {
+          actions.appendChild(el('small', r.review_status || '-', 'muted'));
+        }
+        tr.appendChild(actions);
+        tb.appendChild(tr);
+      }
+    }
+    async function viewImage(id) {
+      const res = await fetch(`/api/evidence/${encodeURIComponent(id)}/image`, { headers: authHeaders() });
+      if (!res.ok) {
+        let data = {};
+        try { data = await res.json(); } catch (_) {}
+        msg(data.detail || 'Unable to load image', true);
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      window.open(url, '_blank', 'noopener');
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    }
+    async function review(id, decision) {
+      const reason = prompt(`${decision} reason:`, decision === 'accepted' ? 'Damaged item visible in photo' : 'Photo does not support damage claim');
+      if (!reason) return;
+      const res = await fetch(`/api/evidence/${encodeURIComponent(id)}/review`, {
+        method: 'POST',
+        headers: { ...authHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ decision, reason }),
+      });
+      let data = {};
+      try { data = await res.json(); } catch (_) {}
+      if (!res.ok) { msg(data.detail || 'Review failed', true); return; }
+      msg(`Evidence ${id} -> ${decision}`);
+      load();
+    }
+    async function upload() {
+      const tenant = document.getElementById('upTenant').value.trim();
+      const orderId = document.getElementById('upOrder').value.trim();
+      const refundId = document.getElementById('upRefund').value.trim();
+      const file = document.getElementById('upImage').files[0];
+      if (!tenant || !orderId || !file) { msg('tenant, order, and image required', true); return; }
+      const fd = new FormData();
+      fd.append('tenant', tenant);
+      fd.append('order_id', orderId);
+      if (refundId) fd.append('refund_id', refundId);
+      fd.append('image', file);
+      const res = await fetch('/api/evidence', { method: 'POST', headers: authHeaders(), body: fd });
+      let data = {};
+      try { data = await res.json(); } catch (_) {}
+      if (!res.ok) { msg(data.detail || 'Upload failed', true); return; }
+      msg(`Uploaded ${data.evidence_id}: ${data.verification_status} (vision: ${data.vision_status}; confidence: ${data.confidence})`);
+      load();
+    }
+    document.getElementById('load').addEventListener('click', load);
+    document.getElementById('upload').addEventListener('click', upload);
+  </script>
+</body>
+</html>

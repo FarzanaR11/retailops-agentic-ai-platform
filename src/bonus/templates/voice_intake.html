@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>RetailOps Bangla Voice Intake</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 1000px; margin: 20px auto; padding: 0 16px; background: #f8fafc; color: #0f172a; }
+    h1 { font-size: 22px; margin: 0 0 4px; }
+    .muted { color: #64748b; font-size: 13px; }
+    .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 14px; margin-bottom: 14px; }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; }
+    label { font-size: 12px; color: #475569; display: block; margin-bottom: 4px; }
+    input, select, button, textarea { padding: 8px 10px; border-radius: 6px; border: 1px solid #cbd5e1; font-size: 14px; font-family: inherit; }
+    textarea { width: 100%; box-sizing: border-box; min-height: 74px; }
+    button { cursor: pointer; font-weight: 600; background: #2563eb; color: #fff; border-color: #2563eb; }
+    button.secondary { background: #fff; color: #0f172a; border-color: #cbd5e1; }
+    #msg { font-size: 13px; margin-top: 8px; }
+    pre { white-space: pre-wrap; word-break: break-word; background: #0f172a; color: #e2e8f0; padding: 12px; border-radius: 8px; font-size: 12px; }
+    a { color: #2563eb; }
+  </style>
+</head>
+<body>
+  <h1>Bangla Voice Intake</h1>
+  <p class="muted">Uploads are validated as real audio containers and authenticated as a verified customer. The default transcriber is intentionally unavailable: no transcript is invented, no mutation is performed, and the user is asked to resend as text. If manual text is supplied with the audio, the normal signed agent workflow is exercised.</p>
+
+  <div class="card">
+    <div class="row">
+      <div><label for="tenant">Tenant</label><input id="tenant" placeholder="aurora" /></div>
+      <div><label for="phone">Verified phone</label><input id="phone" placeholder="+8801711000001" /></div>
+      <div><label for="customerId">Customer ID</label><input id="customerId" placeholder="cus_..." /></div>
+      <div><label for="token">Customer auth token</label><input id="token" type="password" placeholder="X-Customer-Auth-Token" autocomplete="off" /></div>
+    </div>
+    <div class="row" style="margin-top:10px;">
+      <div><label for="seq">Seq</label><input id="seq" type="number" min="1" value="1" style="width:90px;" /></div>
+      <div><label for="language">Language hint</label>
+        <select id="language">
+          <option value="bn" selected>bn (Bangla)</option>
+          <option value="banglish">banglish</option>
+          <option value="en">en</option>
+        </select>
+      </div>
+      <div><label for="audio">WAV / OGG / MP3 / WebM / M4A</label><input id="audio" type="file" accept="audio/*" /></div>
+    </div>
+    <div style="margin-top:10px;">
+      <label for="manualText">Optional manual text fallback (if transcription is unavailable)</label>
+      <textarea id="manualText" placeholder="e.g. Amar order ORD-1001 er status ki?"></textarea>
+    </div>
+    <div class="row" style="margin-top:10px;">
+      <button type="button" id="submit">Submit voice message</button>
+      <a href="/ops/dashboard">Dashboard</a>
+      <a href="/ops/evidence">Evidence review</a>
+    </div>
+    <div id="msg" class="muted"></div>
+  </div>
+
+  <div class="card">
+    <strong>Result</strong>
+    <pre id="result">No submission yet.</pre>
+  </div>
+
+  <script>
+    const msg = (t, err = false) => {
+      const n = document.getElementById('msg');
+      n.textContent = t;
+      n.style.color = err ? '#b91c1c' : '#475569';
+    };
+    async function submit() {
+      const tenant = document.getElementById('tenant').value.trim();
+      const phone = document.getElementById('phone').value.trim();
+      const customerId = document.getElementById('customerId').value.trim();
+      const token = document.getElementById('token').value.trim();
+      const seq = document.getElementById('seq').value;
+      const language = document.getElementById('language').value;
+      const file = document.getElementById('audio').files[0];
+      const manualText = document.getElementById('manualText').value.trim();
+      if (!tenant || !phone || !customerId || !token || !file) {
+        msg('tenant, verified phone, customer id, customer token, and audio are required', true);
+        return;
+      }
+      const fd = new FormData();
+      fd.append('tenant', tenant);
+      fd.append('from', phone);
+      fd.append('customer_id', customerId);
+      fd.append('seq', seq);
+      fd.append('language', language);
+      if (manualText) fd.append('manual_text', manualText);
+      fd.append('audio', file);
+      msg('Uploading…');
+      const res = await fetch('/api/voice/intake', {
+        method: 'POST',
+        headers: { 'X-Customer-Auth-Token': token },
+        body: fd,
+      });
+      let data = {};
+      try { data = await res.json(); } catch (_) {}
+      document.getElementById('result').textContent = JSON.stringify(data, null, 2);
+      if (!res.ok) {
+        msg(data.detail || `Request failed (${res.status})`, true);
+        return;
+      }
+      if (data.status === 'manual_text_required') {
+        msg(`No transcript available (${data.transcription_status}). Paste the customer's text into the manual fallback field and submit again.`, true);
+      } else {
+        msg(`Processed voice intake ${data.voice_id || ''}`);
+      }
+    }
+    document.getElementById('submit').addEventListener('click', submit);
+  </script>
+</body>
+</html>

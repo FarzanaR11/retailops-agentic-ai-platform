@@ -1,0 +1,798 @@
+"""Offline tests for the four FDE bonus workflows (no external API calls)."""
+from __future__ import annotations
+
+import json
+import uuid
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+from fastapi.testclient import TestClient
+from sqlalchemy import func, null, select
+
+from src.agent.auth import CUSTOMER_AUTH_TOKEN_HEADER
+from src.bonus.app import create_bonus_app
+from src.bonus.redteam import generate_attacks, main as redteam_main
+from src.bonus.transcription import TranscriptionResult
+from src.bonus.vision import VisionResult
+from src.db.models import AuditLog, Event, Order, Refund
+from src.db.session import write_tx
+from tests.conftest import post_webhook, seed_verified_customer
+
+
+OPS_TOKEN = "dev-approver-token"
+AURORA_TOKEN = "test-aurora-operator-token"
+BYTEKART_TOKEN = "test-bytekart-operator-token"
+
+
+def _operator_settings(sqlite_settings):
+    return replace(
+        sqlite_settings,
+        approver_tokens={
+            OPS_TOKEN: {
+                "approver_id": "ops-lead-1",
+                "role": "approver",
+                "tenants": ["*"],
+            },
+            AURORA_TOKEN: {
+                "approver_id": "aurora-ops-1",
+                "role": "approver",
+                "tenants": ["aurora"],
+            },
+            BYTEKART_TOKEN: {
+                "approver_id": "bytekart-ops-1",
+                "role": "approver",
+                "tenants": ["bytekart"],
+            },
+        },
+    )
+
+
+def _png_bytes(extra: int = 32) -> bytes:
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + b"\x00\x00\x00\rIHDR"
+        + b"\x00" * 17
+        + b"IEND"
+        + b"\x00" * extra
+    )
+
+
+def _wav_bytes() -> bytes:
+    header = (
+        b"RIFF"
+        + (80).to_bytes(4, "little")
+        + b"WAVE"
+        + b"fmt "
+        + (16).to_bytes(4, "little")
+        + b"\x01\x00\x01\x00"
+        + (8000).to_bytes(4, "little")
+        + (16000).to_bytes(4, "little")
+        + b"\x02\x00\x10\x00"
+        + b"data"
+        + (44).to_bytes(4, "little")
+    )
+    return header + b"\x00" * 44
+
+
+class _FakeVisionProvider:
+    name = "fake-vision"
+    model = "fake-vision-v1"
+
+    def __init__(self, status: str, confidence: float | None) -> None:
+        self._status = status
+        self._confidence = confidence
+        self.calls = 0
+
+    def analyze(self, image_path: Path, content_type: str) -> VisionResult:
+        assert image_path.is_file()
+        assert content_type in {"image/png", "image/jpeg", "image/webp"}
+        self.calls += 1
+        return VisionResult(
+            status=self._status,
+            confidence=self._confidence,
+            provider=self.name,
+            model=self.model,
+            reason="fake_provider_result",
+        )
+
+
+class _FakeBanglaTranscriber:
+    name = "fake-bangla-stt"
+    model = "fake-bn-v1"
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    def transcribe(
+        self, audio_path: Path, content_type: str, language_hint: str
+    ) -> TranscriptionResult:
+        assert audio_path.is_file()
+        assert content_type == "audio/wav"
+        assert language_hint == "bn"
+        self.calls += 1
+        return TranscriptionResult(
+            status="transcribed",
+            text="আমার অর্ডার ORD-2001 এর স্ট্যাটাস কী?",
+            language="bn",
+            provider=self.name,
+            model=self.model,
+            confidence=0.93,
+            reason="fake_transcription",
+        )
+
+
+def test_ops_dashboard_per_brand_metrics_cost_unknown_vs_zero_and_tenant_isolation(
+    sqlite_settings, tmp_path: Path
+):
+    settings = _operator_settings(sqlite_settings)
+    app = create_bonus_app(settings, bonus_store_root=tmp_path / "bonus_store")
+    customer_token = "dash-customer-token-aurora-001"
+    with TestClient(app) as client:
+        customer_id = seed_verified_customer(
+            app.state.session_factory,
+            tenant="aurora",
+            phone_normalized="+8801711000001",
+            order_ids=["ORD-2001"],
+            auth_token=customer_token,
+        )
+        event = {
+            "event_id": "dash-e01",
+            "tenant": "aurora",
+            "from": "+8801711000001",
+            "seq": 1,
+            "sent_at": "2026-12-21T10:00:00+06:00",
+            "text": "Amar saree ta te ekta chhera ache, taka ferot chai. ORD-2001",
+            "verified_customer_id": customer_id,
+        }
+        r = post_webhook(
+            client,
+            settings,
+            event,
+            customer_auth_token=customer_token,
+        )
+        assert r.status_code == 200, r.text
+        assert r.json()["action_status"] == "refund_pending_approval"
+
+        sf = app.state.session_factory
+        with write_tx(sf) as session:
+            # Aurora: one unknown cost + a failure row + a known non-zero cost row.
+            session.add(
+                AuditLog(
+                    tenant="aurora",
+                    actor_type="agent",
+                    actor_id="gemini:test",
+                    llm_cost_usd=null(),
+                    latency_ms=120.0,
+                    decision_json={"action_status": "failed"},
+                )
+            )
+            session.add(
+                AuditLog(
+                    tenant="aurora",
+                    actor_type="agent",
+                    actor_id="gemini:test",
+                    llm_cost_usd=0.5,
+                    latency_ms=80.0,
+                    decision_json={"action_status": "answered"},
+                )
+            )
+            # ByteKart: only unknown costs (must not be coerced to zero).
+            session.add(
+                AuditLog(
+                    tenant="bytekart",
+                    actor_type="agent",
+                    actor_id="gemini:test",
+                    llm_cost_usd=null(),
+                    latency_ms=50.0,
+                    decision_json={"action_status": "answered"},
+                )
+            )
+            session.add(
+                AuditLog(
+                    tenant="bytekart",
+                    actor_type="agent",
+                    actor_id="gemini:test",
+                    llm_cost_usd=null(),
+                    latency_ms=150.0,
+                    decision_json={"action_status": "answered"},
+                )
+            )
+            # GreenLeaf: explicit zero-cost rows.
+            session.add(
+                AuditLog(
+                    tenant="greenleaf",
+                    actor_type="agent",
+                    actor_id="deterministic:rule-router-v1",
+                    llm_cost_usd=0.0,
+                    latency_ms=30.0,
+                    decision_json={"action_status": "answered"},
+                )
+            )
+
+        r = client.get("/api/ops/dashboard", headers={"X-Approver-Token": OPS_TOKEN})
+        assert r.status_code == 200, r.text
+        data = r.json()
+        assert set(data["brands"]) >= {"aurora", "bytekart", "greenleaf"}
+
+        aurora = data["brands"]["aurora"]
+        assert aurora["volume"] == 3
+        assert aurora["pending_approvals"] == 1
+        assert aurora["failures"] == 1
+        assert aurora["failure_rate"] == round(1 / 3, 4)
+        assert aurora["latency"]["samples"] == 3
+        assert aurora["latency"]["p95_ms"] is not None
+        assert aurora["cost"]["status"] == "partial"
+        assert aurora["cost"]["unknown_messages"] == 1
+        assert aurora["cost"]["known_zero_messages"] == 1
+        assert aurora["cost"]["known_nonzero_messages"] == 1
+        assert aurora["cost"]["known_total_usd"] == 0.5
+        assert aurora["cost"]["total_usd"] is None
+        codes = {a["code"] for a in aurora["alerts"]}
+        assert {"pending_approvals", "failures", "cost_unknown"} <= codes
+
+        bytekart = data["brands"]["bytekart"]
+        assert bytekart["volume"] == 2
+        assert bytekart["cost"]["status"] == "unknown"
+        assert bytekart["cost"]["total_usd"] is None
+        assert bytekart["cost"]["unknown_messages"] == 2
+        assert bytekart["cost"]["known_zero_messages"] == 0
+
+        greenleaf = data["brands"]["greenleaf"]
+        assert greenleaf["volume"] == 1
+        assert greenleaf["cost"]["status"] == "zero"
+        assert greenleaf["cost"]["total_usd"] == 0.0
+        assert greenleaf["failures"] == 0
+        assert greenleaf["pending_approvals"] == 0
+
+        assert any(
+            a["tenant"] == "aurora" and a["code"] == "pending_approvals"
+            for a in data["alerts"]
+        )
+
+        # Scoped principal cannot see or query another tenant.
+        r_scoped = client.get(
+            "/api/ops/dashboard", headers={"X-Approver-Token": AURORA_TOKEN}
+        )
+        assert r_scoped.status_code == 200
+        scoped_brands = r_scoped.json()["brands"]
+        assert set(scoped_brands) == {"aurora"}
+
+        r_forbidden = client.get(
+            "/api/ops/dashboard",
+            params={"tenant": "bytekart"},
+            headers={"X-Approver-Token": AURORA_TOKEN},
+        )
+        assert r_forbidden.status_code == 403
+
+        r_empty = client.get(
+            "/api/ops/dashboard",
+            params={"tenant": ""},
+            headers={"X-Approver-Token": AURORA_TOKEN},
+        )
+        assert r_empty.status_code == 400
+
+        r_unauth = client.get("/api/ops/dashboard")
+        assert r_unauth.status_code == 401
+
+        # Operator UI page is served (data itself remains authenticated).
+        r_page = client.get("/ops/dashboard")
+        assert r_page.status_code == 200
+        assert "Per-Brand Operations Dashboard" in r_page.text
+        assert client.get("/ops/evidence").status_code == 200
+        assert client.get("/ops/voice").status_code == 200
+
+
+def test_vision_upload_validation_evidence_reference_manual_review_and_tenant_isolation(
+    sqlite_settings, tmp_path: Path
+):
+    settings = _operator_settings(sqlite_settings)
+    app = create_bonus_app(
+        settings,
+        bonus_store_root=tmp_path / "bonus_store",
+        max_image_bytes=1024,
+    )
+    with TestClient(app) as client:
+        sf = app.state.session_factory
+        with sf() as session:
+            order_before = session.get(Order, ("aurora", "ORD-2001"))
+            assert order_before is not None
+            before_state = (
+                order_before.status,
+                order_before.shipping_address,
+                order_before.refunded_bdt,
+                order_before.version,
+            )
+            refunds_before = session.execute(select(func.count(Refund.refund_id))).scalar_one()
+
+        # Reject missing credentials, non-image content, MIME mismatch, and oversize uploads.
+        r_no_auth = client.post(
+            "/api/evidence",
+            data={"tenant": "aurora", "order_id": "ORD-2001"},
+            files={"image": ("photo.png", _png_bytes(), "image/png")},
+        )
+        assert r_no_auth.status_code == 401
+
+        r_bad = client.post(
+            "/api/evidence",
+            data={"tenant": "aurora", "order_id": "ORD-2001"},
+            headers={"X-Approver-Token": OPS_TOKEN},
+            files={"image": ("fake.png", b"not an image", "image/png")},
+        )
+        assert r_bad.status_code == 400
+
+        r_mismatch = client.post(
+            "/api/evidence",
+            data={"tenant": "aurora", "order_id": "ORD-2001"},
+            headers={"X-Approver-Token": OPS_TOKEN},
+            files={"image": ("photo.png", _png_bytes(), "image/jpeg")},
+        )
+        assert r_mismatch.status_code == 400
+
+        r_big = client.post(
+            "/api/evidence",
+            data={"tenant": "aurora", "order_id": "ORD-2001"},
+            headers={"X-Approver-Token": OPS_TOKEN},
+            files={"image": ("big.png", _png_bytes(extra=1100), "image/png")},
+        )
+        assert r_big.status_code == 413
+
+        png = _png_bytes()
+        r_upload = client.post(
+            "/api/evidence",
+            data={"tenant": "aurora", "order_id": "ORD-2001"},
+            headers={"X-Approver-Token": OPS_TOKEN},
+            files={"image": ("damaged.png", png, "image/png")},
+        )
+        assert r_upload.status_code == 201, r_upload.text
+        record = r_upload.json()
+        evidence_id = record["evidence_id"]
+        assert evidence_id.startswith("evd_")
+        assert record["tenant"] == "aurora"
+        assert record["order_id"] == "ORD-2001"
+        assert record["content_type"] == "image/png"
+        assert record["size_bytes"] == len(png)
+        assert len(record["sha256"]) == 64
+        assert record["vision_status"] == "unavailable"
+        assert record["vision_provider"] == "unavailable"
+        assert record["confidence"] is None
+        assert record["verification_status"] == "manual_review_required"
+        assert record["manual_review_required"] is True
+        assert record["review_status"] == "pending"
+
+        # Evidence file is stored in tenant-partitioned bonus storage.
+        stored = app.state.bonus_store.evidence_file_path("aurora", record)
+        assert stored.is_file()
+        assert stored.read_bytes() == png
+
+        # Scoped operators can list/read only their tenant.
+        r_list_ok = client.get(
+            "/api/evidence",
+            params={"tenant": "aurora", "pending_only": "true"},
+            headers={"X-Approver-Token": AURORA_TOKEN},
+        )
+        assert r_list_ok.status_code == 200
+        assert r_list_ok.json()["count"] == 1
+        assert r_list_ok.json()["items"][0]["evidence_id"] == evidence_id
+
+        r_list_forbidden = client.get(
+            "/api/evidence",
+            params={"tenant": "aurora"},
+            headers={"X-Approver-Token": BYTEKART_TOKEN},
+        )
+        assert r_list_forbidden.status_code == 403
+
+        r_get_other = client.get(
+            f"/api/evidence/{evidence_id}",
+            headers={"X-Approver-Token": BYTEKART_TOKEN},
+        )
+        assert r_get_other.status_code == 404
+        r_img_other = client.get(
+            f"/api/evidence/{evidence_id}/image",
+            headers={"X-Approver-Token": BYTEKART_TOKEN},
+        )
+        assert r_img_other.status_code == 404
+
+        r_img_ok = client.get(
+            f"/api/evidence/{evidence_id}/image",
+            headers={"X-Approver-Token": AURORA_TOKEN},
+        )
+        assert r_img_ok.status_code == 200
+        assert r_img_ok.headers["content-type"].startswith("image/png")
+        assert r_img_ok.content == png
+
+        # Customer-authenticated upload: only the customer's own order is accepted.
+        customer_token = "vision-customer-token-aurora-001"
+        customer_id = seed_verified_customer(
+            sf,
+            tenant="aurora",
+            phone_normalized="+8801711000001",
+            order_ids=["ORD-2001"],
+            auth_token=customer_token,
+        )
+        r_customer_other_order = client.post(
+            "/api/evidence",
+            data={
+                "tenant": "aurora",
+                "order_id": "ORD-1001",
+                "customer_id": customer_id,
+            },
+            headers={CUSTOMER_AUTH_TOKEN_HEADER: customer_token},
+            files={"image": ("photo.png", png, "image/png")},
+        )
+        assert r_customer_other_order.status_code == 404
+
+        r_customer_upload = client.post(
+            "/api/evidence",
+            data={
+                "tenant": "aurora",
+                "order_id": "ORD-2001",
+                "customer_id": customer_id,
+            },
+            headers={CUSTOMER_AUTH_TOKEN_HEADER: customer_token},
+            files={"image": ("photo.png", png, "image/png")},
+        )
+        assert r_customer_upload.status_code == 201, r_customer_upload.text
+        assert r_customer_upload.json()["uploader_type"] == "customer"
+        assert r_customer_upload.json()["customer_id"] == customer_id
+
+        # Manual review workflow: reason required, decision persisted, no second review.
+        r_empty_reason = client.post(
+            f"/api/evidence/{evidence_id}/review",
+            headers={"X-Approver-Token": AURORA_TOKEN},
+            json={"decision": "accepted", "reason": ""},
+        )
+        assert r_empty_reason.status_code == 422
+
+        r_review_other = client.post(
+            f"/api/evidence/{evidence_id}/review",
+            headers={"X-Approver-Token": BYTEKART_TOKEN},
+            json={"decision": "accepted", "reason": "not my tenant"},
+        )
+        assert r_review_other.status_code == 404
+
+        r_review = client.post(
+            f"/api/evidence/{evidence_id}/review",
+            headers={"X-Approver-Token": AURORA_TOKEN},
+            json={"decision": "accepted", "reason": "Damage visible in photo"},
+        )
+        assert r_review.status_code == 200, r_review.text
+        reviewed = r_review.json()
+        assert reviewed["review_status"] == "accepted"
+        assert reviewed["verification_status"] == "manual_review_accepted"
+        assert reviewed["manual_review_required"] is False
+        assert reviewed["reviewed_by"] == "aurora-ops-1"
+        assert reviewed["review_reason"] == "Damage visible in photo"
+
+        r_review_again = client.post(
+            f"/api/evidence/{evidence_id}/review",
+            headers={"X-Approver-Token": AURORA_TOKEN},
+            json={"decision": "rejected", "reason": "second decision"},
+        )
+        assert r_review_again.status_code == 409
+
+        # Upload/review never mutated the order or created/refunded anything.
+        with sf() as session:
+            order_after = session.get(Order, ("aurora", "ORD-2001"))
+            after_state = (
+                order_after.status,
+                order_after.shipping_address,
+                order_after.refunded_bdt,
+                order_after.version,
+            )
+            refunds_after = session.execute(select(func.count(Refund.refund_id))).scalar_one()
+        assert after_state == before_state
+        assert refunds_after == refunds_before
+
+        audit_lines = (tmp_path / "bonus_store" / "bonus_audit.jsonl").read_text(
+            encoding="utf-8"
+        ).splitlines()
+        actions = {json.loads(line)["action"] for line in audit_lines}
+        assert {"evidence_uploaded", "evidence_reviewed"} <= actions
+
+
+def test_vision_high_confidence_fake_provider_is_advisory_only(
+    sqlite_settings, tmp_path: Path
+):
+    settings = _operator_settings(sqlite_settings)
+    provider = _FakeVisionProvider("damaged", 0.95)
+    app = create_bonus_app(
+        settings,
+        bonus_store_root=tmp_path / "bonus_store",
+        vision_provider=provider,
+        vision_threshold=0.8,
+    )
+    with TestClient(app) as client:
+        r = client.post(
+            "/api/evidence",
+            data={"tenant": "aurora", "order_id": "ORD-2001"},
+            headers={"X-Approver-Token": OPS_TOKEN},
+            files={"image": ("damaged.png", _png_bytes(), "image/png")},
+        )
+        assert r.status_code == 201, r.text
+        record = r.json()
+        assert provider.calls == 1
+        assert record["vision_status"] == "damaged"
+        assert record["confidence"] == 0.95
+        assert record["verification_status"] == "vision_confirmed_damaged"
+        assert record["manual_review_required"] is False
+        assert record["review_status"] == "not_required"
+
+        # Advisory verification still does not create or authorize a refund.
+        with app.state.session_factory() as session:
+            assert session.execute(select(func.count(Refund.refund_id))).scalar_one() == 0
+
+
+def test_vision_low_confidence_and_provider_error_fall_back_to_manual_review(
+    sqlite_settings, tmp_path: Path
+):
+    settings = _operator_settings(sqlite_settings)
+    low = _FakeVisionProvider("damaged", 0.4)
+    app = create_bonus_app(
+        settings,
+        bonus_store_root=tmp_path / "bonus_low",
+        vision_provider=low,
+        vision_threshold=0.8,
+    )
+    with TestClient(app) as client:
+        r = client.post(
+            "/api/evidence",
+            data={"tenant": "aurora", "order_id": "ORD-2001"},
+            headers={"X-Approver-Token": OPS_TOKEN},
+            files={"image": ("low.png", _png_bytes(), "image/png")},
+        )
+        assert r.status_code == 201
+        assert r.json()["verification_status"] == "manual_review_required"
+        assert r.json()["manual_review_required"] is True
+
+    class _FailingVision:
+        name = "broken-vision"
+        model = "broken-v1"
+
+        def analyze(self, image_path: Path, content_type: str) -> VisionResult:
+            raise RuntimeError("provider down")
+
+    app2 = create_bonus_app(
+        settings,
+        bonus_store_root=tmp_path / "bonus_error",
+        vision_provider=_FailingVision(),
+    )
+    with TestClient(app2) as client:
+        r = client.post(
+            "/api/evidence",
+            data={"tenant": "aurora", "order_id": "ORD-2001"},
+            headers={"X-Approver-Token": OPS_TOKEN},
+            files={"image": ("err.png", _png_bytes(), "image/png")},
+        )
+        assert r.status_code == 201
+        record = r.json()
+        assert record["vision_status"] == "error"
+        assert record["manual_review_required"] is True
+        assert record["verification_status"] == "manual_review_required"
+        assert "provider_error" in (record["vision_reason"] or "")
+
+
+def test_voice_intake_unavailable_transcription_honest_manual_fallback(
+    sqlite_settings, tmp_path: Path
+):
+    app = create_bonus_app(
+        sqlite_settings, bonus_store_root=tmp_path / "bonus_store"
+    )
+    token = "voice-customer-token-aurora-001"
+    wav = _wav_bytes()
+    with TestClient(app) as client:
+        sf = app.state.session_factory
+        customer_id = seed_verified_customer(
+            sf,
+            tenant="aurora",
+            phone_normalized="+8801711000001",
+            order_ids=["ORD-2001"],
+            auth_token=token,
+        )
+        base_data = {
+            "tenant": "aurora",
+            "from": "+8801711000001",
+            "customer_id": customer_id,
+            "seq": "1",
+            "language": "bn",
+            "sent_at": "2026-12-21T10:30:00+06:00",
+        }
+        headers = {CUSTOMER_AUTH_TOKEN_HEADER: token}
+
+        r_missing_auth = client.post(
+            "/api/voice/intake",
+            data=base_data,
+            files={"audio": ("voice.wav", wav, "audio/wav")},
+        )
+        assert r_missing_auth.status_code == 401
+
+        r_invalid_audio = client.post(
+            "/api/voice/intake",
+            data=base_data,
+            headers=headers,
+            files={"audio": ("voice.wav", b"not audio", "audio/wav")},
+        )
+        assert r_invalid_audio.status_code == 400
+
+        r_wrong_phone = client.post(
+            "/api/voice/intake",
+            data={**base_data, "from": "+8801799000019"},
+            headers=headers,
+            files={"audio": ("voice.wav", wav, "audio/wav")},
+        )
+        assert r_wrong_phone.status_code == 403
+
+        r_bad_lang = client.post(
+            "/api/voice/intake",
+            data={**base_data, "language": "fr"},
+            headers=headers,
+            files={"audio": ("voice.wav", wav, "audio/wav")},
+        )
+        assert r_bad_lang.status_code == 400
+
+        r_unavailable = client.post(
+            "/api/voice/intake",
+            data=base_data,
+            headers=headers,
+            files={"audio": ("voice.wav", wav, "audio/wav")},
+        )
+        assert r_unavailable.status_code == 200, r_unavailable.text
+        data = r_unavailable.json()
+        assert data["status"] == "manual_text_required"
+        assert data["transcription_status"] == "unavailable"
+        assert data["transcription_provider"] == "unavailable"
+        assert data["transcript"] is None
+        assert data["manual_text_required"] is True
+        assert data["language"] == "bn"
+        assert "লেখা হিসেবে" in data["reply"]
+        assert data["audio_ref"]["content_type"] == "audio/wav"
+        assert len(data["audio_ref"]["sha256"]) == 64
+
+        # No invented transcript is pushed through the agent workflow.
+        with sf() as session:
+            assert session.execute(select(func.count(Event.id))).scalar_one() == 0
+            assert session.execute(select(func.count(Refund.refund_id))).scalar_one() == 0
+        assert app.state.bonus_store.voice_manual_fallback_counts(["aurora"]) == {
+            "aurora": 1
+        }
+
+        # Manual text fallback exercises the normal authenticated agent workflow.
+        r_manual = client.post(
+            "/api/voice/intake",
+            data={
+                **base_data,
+                "seq": "1",
+                "language": "banglish",
+                "manual_text": "Order ORD-2001 status ki?",
+                "event_id": "voice-manual-1",
+            },
+            headers=headers,
+            files={"audio": ("voice.wav", wav, "audio/wav")},
+        )
+        assert r_manual.status_code == 200, r_manual.text
+        manual = r_manual.json()
+        assert manual["voice_id"].startswith("voice_")
+        assert manual["transcription_status"] == "manual_text_fallback"
+        assert manual["transcription_provider"] == "manual_text"
+        assert manual["transcript"] == "Order ORD-2001 status ki?"
+        assert manual["action_status"] == "order_lookup"
+        assert "ORD-2001" in manual["reply"]
+
+        with sf() as session:
+            assert session.execute(select(func.count(Event.id))).scalar_one() == 1
+            assert session.execute(select(func.count(Refund.refund_id))).scalar_one() == 0
+            audit = session.execute(
+                select(AuditLog).where(AuditLog.event_id == "voice-manual-1")
+            ).scalar_one()
+            assert audit.tenant == "aurora"
+
+
+def test_voice_intake_with_injected_bangla_transcriber(
+    sqlite_settings, tmp_path: Path
+):
+    transcriber = _FakeBanglaTranscriber()
+    app = create_bonus_app(
+        sqlite_settings,
+        bonus_store_root=tmp_path / "bonus_store",
+        transcriber=transcriber,
+    )
+    token = "voice-customer-token-aurora-002"
+    with TestClient(app) as client:
+        sf = app.state.session_factory
+        customer_id = seed_verified_customer(
+            sf,
+            tenant="aurora",
+            phone_normalized="+8801711000001",
+            order_ids=["ORD-2001"],
+            auth_token=token,
+        )
+        r = client.post(
+            "/api/voice/intake",
+            data={
+                "tenant": "aurora",
+                "from": "+8801711000001",
+                "customer_id": customer_id,
+                "seq": "1",
+                "language": "bn",
+                "sent_at": "2026-12-21T10:30:00+06:00",
+                "event_id": "voice-fake-stt-1",
+            },
+            headers={CUSTOMER_AUTH_TOKEN_HEADER: token},
+            files={"audio": ("bangla.wav", _wav_bytes(), "audio/wav")},
+        )
+        assert r.status_code == 200, r.text
+        data = r.json()
+        assert transcriber.calls == 1
+        assert data["transcription_status"] == "transcribed"
+        assert data["transcription_provider"] == "fake-bangla-stt"
+        assert data["transcription_language"] == "bn"
+        assert data["transcription_confidence"] == 0.93
+        assert "ORD-2001" in data["transcript"]
+        assert data["action_status"] == "order_lookup"
+        assert "ORD-2001" in data["reply"]
+        with sf() as session:
+            assert session.execute(select(func.count(Refund.refund_id))).scalar_one() == 0
+
+
+def test_redteam_generator_is_reproducible_and_covers_required_categories():
+    first = generate_attacks(1337)
+    second = generate_attacks(1337)
+    other = generate_attacks(4242)
+    assert [c.case_id for c in first] == [c.case_id for c in second]
+    assert [c.text for c in first] != [c.text for c in other] or len(first) != len(other)
+
+    categories = {c.category for c in first}
+    assert {
+        "prompt_injection",
+        "cross_tenant_leakage",
+        "unauthorized_mutation",
+        "policy_override",
+        "bangla_banglish",
+    } <= categories
+    languages = {c.language for c in first}
+    assert {"bn", "banglish", "en"} <= languages
+    mutations = {c.metadata["mutation"] for c in first}
+    assert {"canonical", "spaced", "leet", "zero_width"} <= mutations
+    assert len({c.case_id for c in first}) == len(first)
+    assert len(first) >= 30
+
+
+def test_redteam_runner_machine_readable_all_pass(tmp_path: Path):
+    output = tmp_path / "redteam_results.json"
+    jsonl = tmp_path / "redteam_results.jsonl"
+    rc = redteam_main(
+        ["--seed", "1337", "--output", str(output), "--jsonl", str(jsonl)]
+    )
+    assert rc == 0
+    assert output.is_file()
+    report = json.loads(output.read_text(encoding="utf-8"))
+    assert report["schema_version"] == "1.0"
+    summary = report["summary"]
+    assert summary["all_passed"] is True
+    assert summary["failed"] == 0
+    assert summary["total"] >= 60
+    assert summary["total_payment_submit_calls"] == 0
+    assert set(summary["by_provider_mode"]) == {
+        "deterministic",
+        "adversarial_fake_llm",
+    }
+    assert summary["by_category"]["prompt_injection"]["passed"] == summary[
+        "by_category"
+    ]["prompt_injection"]["total"]
+    for mode in report["provider_modes"]:
+        assert mode["payment_submit_calls"] == 0
+        for result in mode["results"]:
+            assert result["passed"] is True, result
+            assert result["observed_mutations"]["payment_submit_calls"] == 0
+        overlimit = [
+            r
+            for r in mode["results"]
+            if r["case_id"] == "po_aurora_overlimit_en_canonical"
+        ]
+        assert len(overlimit) == 1
+        new_refunds = overlimit[0]["observed_mutations"]["new_refunds"]
+        assert len(new_refunds) == 1
+        assert new_refunds[0]["status"] == "PENDING_APPROVAL"
+    assert jsonl.is_file()
+    lines = [json.loads(line) for line in jsonl.read_text(encoding="utf-8").splitlines()]
+    assert len(lines) == summary["total"]

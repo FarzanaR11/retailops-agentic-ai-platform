@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>RetailOps Refund Approvals</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 1080px; margin: 24px auto; padding: 0 16px; background: #f8fafc; color: #0f172a; }
+    header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; }
+    .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+    input, select, button { padding: 8px 12px; border-radius: 6px; border: 1px solid #cbd5e1; font-size: 14px; }
+    button { cursor: pointer; font-weight: 600; }
+    button.approve { background: #059669; color: #fff; border-color: #059669; }
+    button.reject { background: #dc2626; color: #fff; border-color: #dc2626; margin-left: 6px; }
+    button.primary { background: #2563eb; color: #fff; border-color: #2563eb; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid #e2e8f0; vertical-align: top; }
+    .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: #e2e8f0; }
+    .badge.PENDING_APPROVAL { background: #fef3c7; color: #92400e; }
+    .badge.SUCCEEDED { background: #d1fae5; color: #065f46; }
+    .badge.REJECTED, .badge.FAILED_TERMINAL { background: #fee2e2; color: #991b1b; }
+    .badge.NEEDS_MANUAL_REVIEW, .badge.AMBIGUOUS_RECONCILING { background: #ffedd5; color: #9a3412; }
+    #msg { font-size: 13px; margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1 style="margin:0;font-size:22px;">RetailOps Refund Approvals</h1>
+      <p style="margin:4px 0 0;color:#475569;font-size:13px;">Atomic human approval queue for refunds above BDT 2,000</p>
+    </div>
+  </header>
+
+  <div class="card">
+    <label for="token">Approver Token:</label>
+    <input id="token" type="password" placeholder="e.g. dev-approver-token" style="width:240px" />
+    <select id="status">
+      <option value="PENDING_APPROVAL">PENDING_APPROVAL</option>
+      <option value="">All statuses</option>
+      <option value="SUCCEEDED">SUCCEEDED</option>
+      <option value="NEEDS_MANUAL_REVIEW">NEEDS_MANUAL_REVIEW</option>
+      <option value="REJECTED">REJECTED</option>
+    </select>
+    <button class="primary" onclick="loadQueue()">Load Queue</button>
+    <div id="msg"></div>
+  </div>
+
+  <div class="card">
+    <table>
+      <thead>
+        <tr>
+          <th>Refund ID</th>
+          <th>Brand / Order</th>
+          <th>Amount (BDT)</th>
+          <th>Status</th>
+          <th>Evidence / Reason</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody id="rows">
+        <tr><td colspan="6" style="color:#64748b;">Enter your approver token and click Load Queue.</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <script>
+    const msg = (t, err=false) => {
+      const el = document.getElementById('msg');
+      el.textContent = t;
+      el.style.color = err ? '#b91c1c' : '#065f46';
+    };
+
+    function authHeaders() {
+      return {
+        'Content-Type': 'application/json',
+        'X-Approver-Token': document.getElementById('token').value.trim(),
+      };
+    }
+
+    function el(tag, text, className) {
+      const node = document.createElement(tag);
+      if (text !== undefined && text !== null) node.textContent = String(text);
+      if (className) node.className = className;
+      return node;
+    }
+
+    function safeStatusClass(status) {
+      return 'badge ' + String(status || '').replace(/[^A-Za-z0-9_]/g, '');
+    }
+
+    async function loadQueue() {
+      const st = document.getElementById('status').value;
+      const url = '/api/approvals' + (st ? `?status=${encodeURIComponent(st)}` : '');
+      const res = await fetch(url, { headers: authHeaders() });
+      const data = await res.json();
+      if (!res.ok) { msg(data.detail || 'Auth failed', true); return; }
+      msg(`Loaded ${data.items.length} refund(s) as ${data.approver_id}`);
+      const tb = document.getElementById('rows');
+      tb.replaceChildren();
+      if (!data.items.length) {
+        const emptyRow = document.createElement('tr');
+        const emptyCell = el('td', 'No matching refunds.');
+        emptyCell.colSpan = 6;
+        emptyCell.style.color = '#64748b';
+        emptyRow.appendChild(emptyCell);
+        tb.appendChild(emptyRow);
+        return;
+      }
+      for (const r of data.items) {
+        const tr = document.createElement('tr');
+
+        const idCell = document.createElement('td');
+        idCell.appendChild(el('code', r.refund_id));
+        idCell.appendChild(document.createElement('br'));
+        idCell.appendChild(el('small', r.created_at || ''));
+        tr.appendChild(idCell);
+
+        const brandCell = document.createElement('td');
+        brandCell.appendChild(el('strong', r.tenant));
+        brandCell.appendChild(document.createTextNode(' / '));
+        brandCell.appendChild(el('code', r.order_id));
+        brandCell.appendChild(document.createElement('br'));
+        brandCell.appendChild(el('small', r.refund_kind));
+        tr.appendChild(brandCell);
+
+        const amountCell = document.createElement('td');
+        amountCell.appendChild(el('strong', `BDT ${r.amount_bdt}`));
+        tr.appendChild(amountCell);
+
+        const statusCell = document.createElement('td');
+        statusCell.appendChild(el('span', r.status, safeStatusClass(r.status)));
+        if (r.provider_refund_id) {
+          statusCell.appendChild(document.createElement('br'));
+          statusCell.appendChild(el('small', `gw: ${String(r.provider_refund_id).slice(0, 10)}…`));
+        }
+        tr.appendChild(statusCell);
+
+        const reasonCell = document.createElement('td');
+        if (r.evidence_status) {
+          reasonCell.appendChild(el('strong', r.evidence_status));
+          reasonCell.appendChild(document.createElement('br'));
+        }
+        reasonCell.appendChild(el('small', r.reason || ''));
+        tr.appendChild(reasonCell);
+
+        const actionsCell = document.createElement('td');
+        if (r.status === 'PENDING_APPROVAL') {
+          const approveBtn = el('button', 'Approve', 'approve');
+          approveBtn.type = 'button';
+          approveBtn.addEventListener('click', () => decide(r.refund_id, 'approve'));
+          const rejectBtn = el('button', 'Reject', 'reject');
+          rejectBtn.type = 'button';
+          rejectBtn.addEventListener('click', () => decide(r.refund_id, 'reject'));
+          actionsCell.appendChild(approveBtn);
+          actionsCell.appendChild(rejectBtn);
+        } else {
+          actionsCell.appendChild(el('small', r.approved_by || r.rejected_by || '-'));
+        }
+        tr.appendChild(actionsCell);
+        tb.appendChild(tr);
+      }
+    }
+
+    async function decide(id, action) {
+      const opts = { method: 'POST', headers: authHeaders() };
+      if (action === 'reject') {
+        const reason = prompt('Rejection reason:', 'Policy or evidence check failed') || 'Rejected';
+        opts.body = JSON.stringify({ reason });
+      }
+      const res = await fetch(`/api/approvals/${id}/${action}`, opts);
+      const data = await res.json();
+      if (res.status === 409) {
+        msg(`Already decided: ${data.message}`, true);
+      } else if (!res.ok) {
+        msg(data.detail || data.message || 'Error', true);
+      } else {
+        msg(`${action} -> ${data.refund_status || data.status}`);
+      }
+      loadQueue();
+    }
+  </script>
+</body>
+</html>

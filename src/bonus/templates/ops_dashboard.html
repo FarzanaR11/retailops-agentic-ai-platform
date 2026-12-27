@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>RetailOps Per-Brand Operations Dashboard</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 1280px; margin: 20px auto; padding: 0 16px; background: #f8fafc; color: #0f172a; }
+    h1 { font-size: 22px; margin: 0 0 4px; }
+    .muted { color: #64748b; font-size: 13px; }
+    .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 14px; margin-bottom: 14px; }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; }
+    label { font-size: 12px; color: #475569; display: block; margin-bottom: 4px; }
+    input, select, button { padding: 8px 10px; border-radius: 6px; border: 1px solid #cbd5e1; font-size: 14px; }
+    button { cursor: pointer; font-weight: 600; background: #2563eb; color: #fff; border-color: #2563eb; }
+    button.secondary { background: #fff; color: #0f172a; border-color: #cbd5e1; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 14px; }
+    .brand { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 14px; }
+    .brand h2 { margin: 0 0 8px; font-size: 18px; text-transform: capitalize; }
+    .metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 10px 0; }
+    .metric { background: #f8fafc; border-radius: 8px; padding: 8px; }
+    .metric .k { font-size: 11px; color: #64748b; text-transform: uppercase; letter-spacing: .03em; }
+    .metric .v { font-size: 16px; font-weight: 700; margin-top: 2px; }
+    .alert { border-left: 4px solid #94a3b8; padding: 6px 8px; margin: 6px 0; font-size: 12px; background: #f8fafc; }
+    .alert.critical { border-left-color: #dc2626; background: #fef2f2; }
+    .alert.warning { border-left-color: #d97706; background: #fffbeb; }
+    .alert.info { border-left-color: #2563eb; background: #eff6ff; }
+    .ok { color: #047857; font-size: 12px; font-weight: 600; }
+    .unknown { color: #b45309; }
+    #msg { font-size: 13px; margin-top: 8px; }
+    a { color: #2563eb; }
+  </style>
+</head>
+<body>
+  <h1>Per-Brand Operations Dashboard</h1>
+  <p class="muted">Read-only view of existing audits, refunds, handovers, and bonus evidence/voice metadata. Cost <strong>unknown</strong> is rendered distinctly from <strong>0</strong>.</p>
+
+  <div class="card">
+    <div class="row">
+      <div>
+        <label for="token">Approver Token</label>
+        <input id="token" type="password" placeholder="X-Approver-Token" autocomplete="off" />
+      </div>
+      <div>
+        <label for="tenant">Tenant (optional)</label>
+        <input id="tenant" placeholder="aurora / bytekart / greenleaf" />
+      </div>
+      <button type="button" id="load">Load Dashboard</button>
+      <a href="/ops/evidence">Evidence review</a> &nbsp; <a href="/ops/voice">Voice intake</a>
+    </div>
+    <div id="msg" class="muted"></div>
+  </div>
+
+  <div id="summary"></div>
+  <div id="brands" class="grid"></div>
+
+  <script>
+    const el = (tag, text, cls) => {
+      const node = document.createElement(tag);
+      if (text !== undefined && text !== null) node.textContent = String(text);
+      if (cls) node.className = cls;
+      return node;
+    };
+    const msg = (t, err=false) => {
+      const n = document.getElementById('msg');
+      n.textContent = t;
+      n.style.color = err ? '#b91c1c' : '#475569';
+    };
+    const authHeaders = () => ({
+      'X-Approver-Token': document.getElementById('token').value.trim(),
+    });
+    const fmtMoney = (cost) => {
+      if (!cost) return 'Unknown';
+      if (cost.status === 'zero') return '$0.000000 (known zero)';
+      if (cost.status === 'known') return `$${Number(cost.total_usd).toFixed(6)}`;
+      if (cost.status === 'partial') return `Unknown (known portion $${Number(cost.known_total_usd).toFixed(6)})`;
+      return 'Unknown';
+    };
+    const fmtLatency = (l) => {
+      if (!l || l.samples === 0 || l.avg_ms === null) return '—';
+      return `${l.avg_ms} ms avg / ${l.p95_ms} ms p95`;
+    };
+    const metric = (label, value) => {
+      const m = el('div', null, 'metric');
+      m.appendChild(el('div', label, 'k'));
+      m.appendChild(el('div', value, 'v'));
+      return m;
+    };
+    async function load() {
+      const tenant = document.getElementById('tenant').value.trim();
+      const url = '/api/ops/dashboard' + (tenant ? `?tenant=${encodeURIComponent(tenant)}` : '');
+      const res = await fetch(url, { headers: authHeaders() });
+      let data = {};
+      try { data = await res.json(); } catch (_) {}
+      if (!res.ok) { msg(data.detail || 'Request failed', true); return; }
+      msg(`Updated ${data.generated_at || ''} — ${data.alerts.length} alert(s).`);
+      const summary = document.getElementById('summary');
+      summary.replaceChildren();
+      if (data.alerts.length) {
+        const c = el('div', null, 'card');
+        c.appendChild(el('strong', 'Alerts'));
+        for (const a of data.alerts) {
+          const row = el('div', `${a.tenant} · ${a.code} (${a.count}): ${a.message}`, `alert ${a.severity}`);
+          c.appendChild(row);
+        }
+        summary.appendChild(c);
+      }
+      const brands = document.getElementById('brands');
+      brands.replaceChildren();
+      const entries = Object.entries(data.brands || {});
+      if (!entries.length) {
+        brands.appendChild(el('div', 'No brands visible for this token.', 'card'));
+        return;
+      }
+      for (const [name, b] of entries) {
+        const card = el('div', null, 'brand');
+        const header = el('div');
+        header.style.display = 'flex';
+        header.style.justifyContent = 'space-between';
+        header.appendChild(el('h2', name));
+        header.appendChild(el('span', b.status === 'ok' ? 'OK' : 'ALERT', b.status === 'ok' ? 'ok' : 'unknown'));
+        card.appendChild(header);
+        const metrics = el('div', null, 'metrics');
+        metrics.appendChild(metric('Volume', b.volume));
+        metrics.appendChild(metric('Cost', fmtMoney(b.cost)));
+        metrics.appendChild(metric('Latency', fmtLatency(b.latency)));
+        metrics.appendChild(metric('Failures', `${b.failures} (${(b.failure_rate * 100).toFixed(1)}%)`));
+        metrics.appendChild(metric('Pending approvals', b.pending_approvals));
+        metrics.appendChild(metric('Manual refunds', b.manual_refund_reviews));
+        metrics.appendChild(metric('Open handovers', b.open_handovers));
+        metrics.appendChild(metric('Pending evidence', b.pending_evidence_reviews));
+        metrics.appendChild(metric('Voice manual text', b.voice_manual_text_fallbacks));
+        metrics.appendChild(metric('Unknown-cost msgs', b.cost.unknown_messages));
+        card.appendChild(metrics);
+        if (b.alerts && b.alerts.length) {
+          for (const a of b.alerts) {
+            card.appendChild(el('div', `${a.severity.toUpperCase()} · ${a.message}`, `alert ${a.severity}`));
+          }
+        } else {
+          card.appendChild(el('div', 'No active alerts.', 'ok'));
+        }
+        brands.appendChild(card);
+      }
+    }
+    document.getElementById('load').addEventListener('click', load);
+    document.getElementById('token').addEventListener('keydown', (e) => { if (e.key === 'Enter') load(); });
+  </script>
+</body>
+</html>

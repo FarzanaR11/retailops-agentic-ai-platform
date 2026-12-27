@@ -1,0 +1,28 @@
+{
+  "environment": "local test run (not a live/cloud load test)",
+  "database": "PostgreSQL (real local pgserver instance)",
+  "payment_provider": "mock_payments.py (unmodified subprocess)",
+  "webhook_auth": "signed HMAC v2 requests; verified test identity provisioned for refund event",
+  "concurrency_workers": 50,
+  "concurrent_webhook_requests": 50,
+  "out_of_order_policy_ordering_status_counts": {
+    "out_of_order_gap": 12,
+    "late_gap_fill": 3
+  },
+  "http_200_count": 50,
+  "http_error_count": 0,
+  "wall_clock_ms_for_50": 566.58,
+  "p50_latency_ms": 9.5,
+  "p95_latency_ms": 73.92,
+  "unique_refund_ids_for_20_dups": 1,
+  "concurrent_approvers_tested": 4,
+  "approver_http_codes": [
+    200,
+    409,
+    409,
+    409
+  ],
+  "provider_refunds_settled_for_ORD_2001": 1,
+  "duplicate_payouts": 0,
+  "cross_tenant_leaks": 0
+}
