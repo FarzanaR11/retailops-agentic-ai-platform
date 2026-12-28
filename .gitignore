@@ -23,3 +23,6 @@ neon.ts
 node_modules/
 package.json
 package-lock.json
+
+# Local evaluation dataset (not published)
+FDE data pack/fde-data-pack/orders.csv
