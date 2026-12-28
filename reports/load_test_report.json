@@ -6,14 +6,14 @@
   "concurrency_workers": 50,
   "concurrent_webhook_requests": 50,
   "out_of_order_policy_ordering_status_counts": {
-    "out_of_order_gap": 12,
-    "late_gap_fill": 3
+    "out_of_order_gap": 14,
+    "late_gap_fill": 1
   },
   "http_200_count": 50,
   "http_error_count": 0,
-  "wall_clock_ms_for_50": 566.58,
-  "p50_latency_ms": 9.5,
-  "p95_latency_ms": 73.92,
+  "wall_clock_ms_for_50": 1352.0,
+  "p50_latency_ms": 18.98,
+  "p95_latency_ms": 98.76,
   "unique_refund_ids_for_20_dups": 1,
   "concurrent_approvers_tested": 4,
   "approver_http_codes": [

@@ -78,8 +78,18 @@ tokens see all discovered/configured brands.
 The `/ops/voice` page provides a microphone recorder (`MediaRecorder`/`getUserMedia` when
 supported by the browser, with a clear fallback message otherwise) plus an existing-audio
 file upload. Accepted audio containers are WAV, OGG, MP3, WebM, and M4A, validated by size,
-declared MIME type, signature, and minimal container markers. Language hints are `bn`
-(Bangla), `banglish` (Bangla-English code-mixed), and `en`.
+declared MIME type, signature, and minimal container markers. Recorded audio is converted
+to 16 kHz mono WAV in the browser when the browser supports decoding, for provider
+compatibility; if conversion is unavailable the original validated format is uploaded.
+Language hints are `bn` (Bangla), `banglish` (Bangla-English code-mixed), and `en`.
+
+All four customer-authentication fields (tenant, verified phone, customer ID, customer auth
+token) are required before upload. If any is empty, the page stops client-side, highlights
+the missing field, and shows the reason inline next to **Upload & transcribe**; it sends no
+audio. Provisioning a verified customer credential is an explicit operator action (the
+production database has no default customer credentials). Without a matching active
+credential and verified phone binding, the server returns `401`/`403` and no transcription
+is attempted.
 
 **Two-step, confirmation-gated workflow:**
 
@@ -115,7 +125,7 @@ instructions. It is enabled only when all of the following are true:
 - Provider: `VOICE_TRANSCRIPTION_PROVIDER=gemini` (default); other values return an honest
   unsupported/disabled unavailable state.
 - Model: `VOICE_TRANSCRIPTION_MODEL` or the existing `GEMINI_MODEL`
-  (`gemini-2.5-flash-lite`, the only supported model in config).
+  (`gemini-2.5-flash-lite` or `gemini-3.5-flash-lite`, the supported models in config).
 - Timeout: finite positive `VOICE_TRANSCRIPTION_TIMEOUT_SECONDS` or existing
   `LLM_TIMEOUT_SECONDS`; timeouts/connection errors/HTTP errors/invalid JSON/empty output
   return `status="failed"` with a safe reason (no raw provider body or key leakage).
@@ -126,12 +136,17 @@ instructions. It is enabled only when all of the following are true:
   The provider returns no confidence score; `transcription_confidence` stays `null` rather
   than being fabricated.
 
-**Current environment status:** no `GEMINI_API_KEY` / `VOICE_TRANSCRIPTION_API_KEY` and no
-`VOICE_TRANSCRIPTION_OPT_IN` / `LLM_PAID_PROVIDER_OPT_IN` is set here, so live transcription
-is **not** enabled or verified in this environment. Offline tests verify the real provider
-request/response/error path with a mocked `httpx.MockTransport`, and full intake/confirm
-behavior with injected fake providers. Live provider calls require configuring the explicit
-opt-in and credentials above; no live transcription call was made.
+**Current verification status:** the local workspace has no provider keys configured by
+default, so default local runs use `UnavailableTranscriber`. The live Railway deployment is
+configured with Gemini (`gemini-3.5-flash-lite`); on 2026-12-28 a synthetic Bangla MP3 sent
+to the live `/api/voice/intake` endpoint returned `status="transcribed"`,
+`transcription_provider="gemini"`, `transcription_language="bn"`, and
+`transcription_cost_usd=0.0000219` (`cost_known=true`). Live intake remained
+confirmation-gated (`confirmed=false`, no agent workflow invoked until `/api/voice/confirm`).
+The browser microphone → WAV conversion path is covered by offline template checks and UI
+review, not an automated browser test. Offline tests also cover the provider
+request/response/error path with a mocked `httpx.MockTransport` and full intake/confirm
+behavior with injected fake providers.
 
 Voice metadata/audio are tenant-partitioned under `BONUS_STORAGE_ROOT` and audited in
 `bonus_audit.jsonl`.
@@ -188,11 +203,11 @@ No shared schema, authentication, or core service changes are proposed. `src/api
 
 ## Limitations
 
-- Default vision and transcription providers are unavailable by design; no free provider is
-  assumed or called. Voice transcription is implemented for Gemini audio REST calls behind
-  explicit opt-in + API key validation, but this environment has no credentials configured
-  and no live transcription call was verified. Production use requires configured credentials
-  (or an injected provider implementation).
+- Default local vision and transcription providers are unavailable by design; no free provider
+  is assumed or called. Voice transcription is implemented for Gemini audio REST calls behind
+  explicit opt-in + API key validation; the live deployment has Gemini configured and one
+  synthetic Bangla transcription call succeeded, while browser microphone capture and the
+  full edit/confirm flow still require manual end-to-end verification per release.
 - Browser microphone recording depends on `MediaRecorder`/`getUserMedia` support and
   microphone permission; file upload remains available as a fallback.
 - Media validation is dependency-free signature/container checking, not full pixel/audio

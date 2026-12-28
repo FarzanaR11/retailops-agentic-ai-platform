@@ -310,6 +310,12 @@ def test_ops_dashboard_per_brand_metrics_cost_unknown_vs_zero_and_tenant_isolati
         assert "Start microphone recording" in voice_page.text
         assert "Confirm transcript &amp; submit" in voice_page.text
         assert 'id="transcript"' in voice_page.text
+        # Client-side validation explains why no upload is sent without
+        # verified customer credentials, and the upload status is shown inline.
+        assert "all four fields required" in voice_page.text
+        assert 'id="uploadMsg"' in voice_page.text
+        assert "no audio was uploaded" in voice_page.text
+        assert "convertToWav" in voice_page.text
 
 
 def test_ops_dashboard_incurred_cost_failed_terminal_refund_and_excludes_none_provider(
