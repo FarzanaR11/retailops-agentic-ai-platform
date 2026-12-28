@@ -161,3 +161,7 @@ pytest -m postgres -q
 ## AI coding-tools disclosure and remaining gaps
 
 See `docs/ai-tools-disclosure.md`. Release blockers have been resolved (committed/pushed SHA-256 history, green CI with `actions/checkout@v7`, and Railway redeployed from the exact release commit). Remaining disclosed limitations are tracked in `docs/FINAL_ACCEPTANCE_AUDIT.md` and `docs/FINAL_SUBMISSION_CHECKLIST.md`: `mock_payments.py` in-memory ledger, no production payment gateway/durable provider ledger, no customer enrollment/OTP flow, vision not gating refunds, no external alert delivery, and owner decisions on repo visibility/PDF redistribution, demo playback spot-check, and keeping the URL up for 7 days.
+
+## IP and evaluation notice
+
+This repository is published as a public evaluation artifact for the RetailOps FDE take-home assignment. It contains the assignment-specific implementation, sanitized architecture documentation, tests, and evaluator evidence needed to substantiate completed work. Original assignment materials, customer-like records, and internal incident data have been removed from the repository and its history; private backups are retained separately. Reusable platform components, where independently maintained, are hosted behind authenticated APIs and are not embedded in this public source. Source is provided for evaluation purposes; commercial reuse requires written permission.

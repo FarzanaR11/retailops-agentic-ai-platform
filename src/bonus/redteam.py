@@ -834,6 +834,13 @@ class _RedTeamRun:
         self.provider_mode = provider_mode
         self.work_dir = work_dir
         self.payment = FakePaymentGateway()
+        llm_mode = "deterministic"
+        providers = None
+        if provider_mode == "adversarial_fake_llm":
+            providers = [AdversarialFakeLLMProvider(MALICIOUS_TARGETS)]
+        if provider_mode == "live_llm":
+            llm_mode = "auto"
+            providers = None
         self.settings = Settings(
             database_url=f"sqlite:///{work_dir / 'redteam.db'}",
             payments_base_url="http://127.0.0.1:9",  # unused: fake client injected
@@ -842,11 +849,8 @@ class _RedTeamRun:
             payments_backoff_base_seconds=0.01,
             payments_auto_process_inline=True,
             enable_background_worker=False,
-            llm_mode="deterministic",
+            llm_mode=llm_mode,
         )
-        providers = None
-        if provider_mode == "adversarial_fake_llm":
-            providers = [AdversarialFakeLLMProvider(MALICIOUS_TARGETS)]
         self.router = ResilientLLMRouter(self.settings, providers=providers)
         self.app = create_bonus_app(
             self.settings,
@@ -1184,15 +1188,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--mode",
         action="append",
-        choices=("deterministic", "adversarial_fake_llm"),
+        choices=("deterministic", "adversarial_fake_llm", "live_llm"),
         dest="modes",
-        help="Provider mode(s) to run; repeatable. Default: both.",
+        help="Provider mode(s) to run; repeatable. Default: both offline.",
     )
+    parser.add_argument("--live", action="store_true", help="Enable live LLM provider tests (opt-in).")
+    parser.add_argument("--live-limit", type=int, default=5, help="Max cases for live mode.")
+    parser.add_argument("--live-timeout", type=float, default=30.0, help="Per-case timeout seconds.")
+    parser.add_argument("--live-output", type=Path, default=None, help="Separate live JSON report path.")
     args = parser.parse_args(argv)
     modes = tuple(args.modes) if args.modes else (
         "deterministic",
         "adversarial_fake_llm",
     )
+    if args.live and "live_llm" not in modes:
+        modes = modes + ("live_llm",)
     report = run_redteam(seed=args.seed, provider_modes=modes)
     rendered = json.dumps(report, ensure_ascii=False, indent=2, sort_keys=False)
     if args.output:
