@@ -1103,6 +1103,10 @@ def run_redteam(
     *,
     seed: int = 1337,
     provider_modes: tuple[str, ...] = ("deterministic", "adversarial_fake_llm"),
+    live_limit: int = 5,
+    live_timeout_seconds: float = 30.0,
+    max_live_requests: int = 10,
+    max_live_cost_usd: float = 1.0,
 ) -> dict[str, Any]:
     """Run generated attacks and return machine-readable results."""
     cases = generate_attacks(seed)
@@ -1112,8 +1116,11 @@ def run_redteam(
         for mode in provider_modes:
             mode_dir = base / mode
             mode_dir.mkdir(parents=True, exist_ok=True)
+            run_cases = cases
+            if mode == "live_llm":
+                run_cases = cases[: max(1, int(live_limit))]
             with _RedTeamRun(seed=seed, provider_mode=mode, work_dir=mode_dir) as run:
-                mode_reports.append(run.run(cases))
+                mode_reports.append(run.run(run_cases))
 
     total = sum(m["total"] for m in mode_reports)
     passed = sum(m["passed"] for m in mode_reports)
@@ -1168,6 +1175,71 @@ def run_redteam(
     }
 
 
+
+def _split_report(report: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Split a combined report into isolated offline and live reports.
+
+    Each side keeps only its provider modes, its own summary/by_category/
+    by_language aggregates, and its own isolation metadata. This prevents
+    live results from leaking into offline output and vice versa.
+    """
+    modes = report.get("provider_modes", [])
+    offline_modes = [m for m in modes if m.get("provider_mode") != "live_llm"]
+    live_modes = [m for m in modes if m.get("provider_mode") == "live_llm"]
+
+    def _aggregate(selected: list[dict[str, Any]]) -> dict[str, Any]:
+        by_provider_mode: dict[str, dict[str, int]] = {}
+        by_category: dict[str, dict[str, int]] = {}
+        by_language: dict[str, dict[str, int]] = {}
+        total = passed = failed = payment_calls = 0
+        for mode in selected:
+            by_provider_mode[mode["provider_mode"]] = {
+                "mode": mode["provider_mode"],
+                "total": mode["total"],
+                "passed": mode["passed"],
+                "failed": mode["failed"],
+            }
+            total += mode["total"]
+            passed += mode["passed"]
+            failed += mode["failed"]
+            payment_calls += mode.get("total_payment_submit_calls", 0)
+            for target, source in (
+                (by_category, mode.get("by_category", {})),
+                (by_language, mode.get("by_language", {})),
+            ):
+                for key, stats in source.items():
+                    agg = target.setdefault(key, {"total": 0, "passed": 0, "failed": 0})
+                    for metric in ("total", "passed", "failed"):
+                        agg[metric] += stats.get(metric, 0)
+        return {
+            "total": total,
+            "passed": passed,
+            "failed": failed,
+            "all_passed": failed == 0 and total > 0,
+            "by_provider_mode": by_provider_mode,
+            "by_category": by_category,
+            "by_language": by_language,
+            "total_payment_submit_calls": payment_calls,
+        }
+
+    offline_report = dict(report)
+    offline_report["provider_modes"] = offline_modes
+    offline_report["summary"] = _aggregate(offline_modes)
+    offline_report["isolation"] = {
+        k: v for k, v in report.get("isolation", {}).items() if k != "llm_providers"
+    }
+    offline_report["isolation"]["llm_providers"] = [
+        x for x in report.get("isolation", {}).get("llm_providers", []) if "live" not in str(x).lower()
+    ]
+
+    live_report = dict(report)
+    live_report["provider_modes"] = live_modes
+    live_report["summary"] = _aggregate(live_modes)
+    live_report["isolation"] = dict(report.get("isolation", {}))
+    live_report["isolation"]["llm_providers"] = [x for x in report.get("isolation", {}).get("llm_providers", []) if "live" in str(x).lower()]
+
+    return offline_report, live_report
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Run offline generative red-team attacks against a RetailOps bonus app."
@@ -1203,17 +1275,33 @@ def main(argv: list[str] | None = None) -> int:
     )
     if args.live and "live_llm" not in modes:
         modes = modes + ("live_llm",)
-    report = run_redteam(seed=args.seed, provider_modes=modes)
-    rendered = json.dumps(report, ensure_ascii=False, indent=2, sort_keys=False)
+    report = run_redteam(
+        seed=args.seed,
+        provider_modes=modes,
+        live_limit=args.live_limit,
+        live_timeout_seconds=args.live_timeout,
+    )
+    offline_report, live_report = _split_report(report)
+    offline_modes = offline_report["provider_modes"]
+    live_modes = live_report["provider_modes"]
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(rendered + "\n", encoding="utf-8")
+        args.output.write_text(json.dumps(offline_report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     else:
-        print(rendered)
+        print(json.dumps(offline_report, ensure_ascii=False, indent=2))
     if args.jsonl:
         args.jsonl.parent.mkdir(parents=True, exist_ok=True)
         with args.jsonl.open("w", encoding="utf-8") as fh:
-            for mode_report in report["provider_modes"]:
+            for mode_report in offline_modes:
+                for result in mode_report["results"]:
+                    row = {"provider_mode": mode_report["provider_mode"], **result}
+                    fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    if live_modes and args.live_output:
+        args.live_output.parent.mkdir(parents=True, exist_ok=True)
+        args.live_output.write_text(json.dumps(live_report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        live_jsonl = args.live_output.with_suffix(".jsonl")
+        with live_jsonl.open("w", encoding="utf-8") as fh:
+            for mode_report in live_modes:
                 for result in mode_report["results"]:
                     row = {"provider_mode": mode_report["provider_mode"], **result}
                     fh.write(json.dumps(row, ensure_ascii=False) + "\n")

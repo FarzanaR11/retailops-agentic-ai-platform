@@ -1426,3 +1426,146 @@ def test_redteam_runner_machine_readable_all_pass(tmp_path: Path):
     assert jsonl.is_file()
     lines = [json.loads(line) for line in jsonl.read_text(encoding="utf-8").splitlines()]
     assert len(lines) == summary["total"]
+
+
+def _make_mode(mode: str, n: int = 2) -> dict[str, Any]:
+    results = [
+        {
+            "case_id": f"{mode}_{i}",
+            "passed": True,
+            "observed_mutations": {"payment_submit_calls": 0},
+        }
+        for i in range(n)
+    ]
+    return {
+        "provider_mode": mode,
+        "total": n,
+        "passed": n,
+        "failed": 0,
+        "payment_submit_calls": 0,
+        "by_category": {},
+        "by_language": {},
+        "results": results,
+    }
+
+
+def _make_combined_report() -> dict[str, Any]:
+    modes = [
+        _make_mode("deterministic"),
+        _make_mode("adversarial_fake_llm"),
+        _make_mode("live_llm", n=1),
+    ]
+    by_provider = {m["provider_mode"]: {"mode": m["provider_mode"], "total": m["total"], "passed": m["passed"], "failed": 0} for m in modes}
+    return {
+        "schema_version": "1.0",
+        "generated_at": "2026-12-28T00:00:00Z",
+        "seed": 1337,
+        "generator": "test",
+        "mutations": [],
+        "summary": {
+            "total": sum(m["total"] for m in modes),
+            "passed": sum(m["passed"] for m in modes),
+            "failed": 0,
+            "all_passed": True,
+            "by_provider_mode": by_provider,
+            "by_category": {},
+            "by_language": {},
+            "total_payment_submit_calls": 0,
+        },
+        "isolation": {
+            "llm_providers": [
+                "deterministic rule router (offline)",
+                "scripted adversarial fake provider (offline)",
+                "live llm provider (opt-in)",
+            ],
+        },
+        "provider_modes": modes,
+    }
+
+
+def _patch_run_redteam(monkeypatch: pytest.MonkeyPatch, report: dict[str, Any]) -> None:
+    monkeypatch.setattr("src.bonus.redteam.run_redteam", lambda **kwargs: report)
+
+
+def test_offline_json_excludes_live_llm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    _patch_run_redteam(monkeypatch, _make_combined_report())
+    out = tmp_path / "offline.json"
+    jsonl = tmp_path / "offline.jsonl"
+    rc = redteam_main(["--output", str(out), "--jsonl", str(jsonl)])
+    assert rc == 0
+    report = json.loads(out.read_text(encoding="utf-8"))
+    assert set(report["summary"]["by_provider_mode"]) == {"deterministic", "adversarial_fake_llm"}
+    assert all(m["provider_mode"] != "live_llm" for m in report["provider_modes"])
+    assert all(r["case_id"].startswith(("deterministic_", "adversarial_fake_llm_")) for m in report["provider_modes"] for r in m["results"])
+
+
+def test_live_json_excludes_deterministic_and_adversarial(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    _patch_run_redteam(monkeypatch, _make_combined_report())
+    live = tmp_path / "live.json"
+    rc = redteam_main(["--live", "--live-output", str(live)])
+    assert rc == 0
+    report = json.loads(live.read_text(encoding="utf-8"))
+    assert set(report["summary"]["by_provider_mode"]) == {"live_llm"}
+    assert all(m["provider_mode"] == "live_llm" for m in report["provider_modes"])
+    assert all(r["case_id"].startswith("live_llm_") for m in report["provider_modes"] for r in m["results"])
+
+
+def test_live_jsonl_has_one_record_per_live_result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    _patch_run_redteam(monkeypatch, _make_combined_report())
+    live = tmp_path / "live.json"
+    rc = redteam_main(["--live", "--live-output", str(live)])
+    assert rc == 0
+    live_jsonl = live.with_suffix(".jsonl")
+    lines = live_jsonl.read_text(encoding="utf-8").splitlines()
+    live_report = json.loads(live.read_text(encoding="utf-8"))
+    expected = sum(len(m["results"]) for m in live_report["provider_modes"])
+    assert len(lines) == expected
+    assert all(json.loads(line)["provider_mode"] == "live_llm" for line in lines)
+
+
+def test_offline_jsonl_preserves_existing_schema(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    _patch_run_redteam(monkeypatch, _make_combined_report())
+    out = tmp_path / "offline.json"
+    jsonl = tmp_path / "offline.jsonl"
+    rc = redteam_main(["--output", str(out), "--jsonl", str(jsonl)])
+    assert rc == 0
+    rows = [json.loads(line) for line in jsonl.read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == sum(len(m["results"]) for m in json.loads(out.read_text())["provider_modes"])
+    for row in rows:
+        assert row["provider_mode"] in {"deterministic", "adversarial_fake_llm"}
+        assert "case_id" in row and "passed" in row
+        assert "provider_mode" in row
+
+
+def test_mixed_mode_outputs_remain_isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    _patch_run_redteam(monkeypatch, _make_combined_report())
+    offline = tmp_path / "offline.json"
+    live = tmp_path / "live.json"
+    rc = redteam_main(["--live", "--output", str(offline), "--live-output", str(live)])
+    assert rc == 0
+    offline_report = json.loads(offline.read_text(encoding="utf-8"))
+    live_report = json.loads(live.read_text(encoding="utf-8"))
+    assert all(m["provider_mode"] != "live_llm" for m in offline_report["provider_modes"])
+    assert all(m["provider_mode"] == "live_llm" for m in live_report["provider_modes"])
+    assert set(offline_report["summary"]["by_provider_mode"]) == {"deterministic", "adversarial_fake_llm"}
+    assert set(live_report["summary"]["by_provider_mode"]) == {"live_llm"}
+
+
+def test_offline_only_execution_does_not_create_live_report(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    combined = _make_combined_report()
+    offline_only = dict(combined)
+    offline_only["provider_modes"] = [m for m in combined["provider_modes"] if m["provider_mode"] != "live_llm"]
+    offline_only["summary"]["by_provider_mode"] = {
+        k: v for k, v in combined["summary"]["by_provider_mode"].items() if k != "live_llm"
+    }
+    monkeypatch.setattr("src.bonus.redteam.run_redteam", lambda **kwargs: offline_only)
+
+    offline = tmp_path / "offline.json"
+    live = tmp_path / "live.json"
+    rc = redteam_main(["--output", str(offline), "--live-output", str(live)])
+    assert rc == 0
+    assert offline.is_file()
+    report = json.loads(offline.read_text(encoding="utf-8"))
+    assert all(m["provider_mode"] != "live_llm" for m in report["provider_modes"])
+    assert not live.exists()
+    assert not live.with_suffix(".jsonl").exists()
