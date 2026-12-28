@@ -10,10 +10,11 @@ This document describes the LLM boundary in `src/llm/providers.py`, its configur
 |---|---|
 | No key / no opt-in / budget 0 (default) | Deterministic rule router only. Zero external calls, zero credentials required. |
 | `LLM_MODE=deterministic` | Deterministic rule router only, even if provider credentials are present. |
-| `LLM_MODE=auto` + explicit paid opt-in | Gemini 2.5 Flash-Lite is enabled only when **all** of these hold: `LLM_PROVIDER=gemini`, `GEMINI_MODEL=gemini-2.5-flash-lite`, `LLM_PAID_PROVIDER_OPT_IN=true`, `GEMINI_API_KEY` is non-empty, and `LLM_MAX_COST_PER_REQUEST_USD > 0`. A valid matching positive pricing entry is also required before any billable call. |
+| `LLM_MODE=auto` + explicit paid opt-in | Gemini is enabled only when **all** of these hold: `LLM_PROVIDER=gemini`, a supported `GEMINI_MODEL` (`gemini-2.5-flash-lite` or `gemini-3.5-flash-lite`; the live deployment uses `gemini-3.5-flash-lite`), `LLM_PAID_PROVIDER_OPT_IN=true`, `GEMINI_API_KEY` is non-empty, and `LLM_MAX_COST_PER_REQUEST_USD > 0`. A valid matching positive pricing entry is also required before any billable call. |
 
-- Gemini is the **only** implemented external provider integration, and Gemini 2.5
-  Flash-Lite (`gemini-2.5-flash-lite`) is the only supported model. `Settings.validate_security()`
+- Gemini is the primary external provider; OpenRouter (`OPENROUTER_MODEL`, live default
+  `openrouter/free`) can be configured as an explicit secondary fallback on eligible
+  failures (`OPENROUTER_FALLBACK_ENABLED=true`, `OPENROUTER_API_KEY`). `Settings.validate_security()`
   rejects unsupported `LLM_MODE`, `LLM_PROVIDER`, and `GEMINI_MODEL` values, and the router
   does not instantiate unsupported providers/models.
 - The paid-call preconditions (explicit opt-in, non-empty API key, positive finite budget,
@@ -22,8 +23,9 @@ This document describes the LLM boundary in `src/llm/providers.py`, its configur
   `GeminiProvider.classify()` calls and explicitly injected providers therefore fail closed
   before any HTTP request if the policy is not satisfied.
 - OpenAI / GPT-4o mini is no longer configured or instantiated as an automatic secondary
-  provider.
-- No provider or model is assumed to have free API access. Enabling a paid provider is an
+  provider; OpenRouter is the only secondary integration.
+- No provider or model is assumed to have free API access (even `openrouter/free` has a
+  configured positive pricing entry for pre-call budget reservation). Enabling a paid provider is an
   explicit operator decision. Zero or negative pricing rates are treated as invalid/unknown
   pricing, not free access.
 - Missing opt-in, key, budget, or model pricing fails closed to deterministic operation.

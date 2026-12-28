@@ -8,6 +8,12 @@ __pycache__
 *.db-wal
 .env
 .env.*
+.neon
+neon.ts
+node_modules
+package.json
+package-lock.json
+submission
 reports/*.tmp
 bonus_data/*
 FDE take-home assignment.pdf

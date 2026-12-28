@@ -5,15 +5,15 @@
 - **Webhook auth/identity:** signed HMAC v2 request with explicitly verified test identity
 
 ## 1. Application SIGKILL mid-refund (provider stays up)
-- **Killed PID:** `391848` via `SIGKILL` **after** provider commit and **before** HTTP 200 reached the app.
+- **Killed PID:** `21596` via `SIGKILL` **after** provider commit and **before** HTTP 200 reached the app.
 - **POST `/refund` calls sent total:** **1** (zero blind retries!)
 - **Provider refunds committed total:** **1** (duplicate payout: **False**)
 - **Status after restart & recovery sweep:** **`SUCCEEDED`** (`ever_ambiguous=True`)
-- **Provider refund ID reconciled:** `bf3ec24d70e148f2b4bf8fafe6b64e9b`
+- **Provider refund ID reconciled:** `d09e960cd4b24f36a9991fbe869c934b`
 - **Recorded transitions:** `DRAFT -> APPROVED -> SENDING -> AMBIGUOUS_RECONCILING -> SUCCEEDED`
 
 ## 2. Payment-provider restart (in-memory simulator limitation)
 - **Result:** `divergence_detected`
 - **Local settled count:** 1 | **Provider count after wipe:** 0
-- **Missing IDs detected:** `['bf3ec24d70e148f2b4bf8fafe6b64e9b']`
+- **Missing IDs detected:** `['d09e960cd4b24f36a9991fbe869c934b']`
 - **Takeaway:** `mock_payments.py` stores state in RAM (`DONE`, `KEYS`). If the simulator restarts, its ledger is erased; production requires a persistent payment-provider ledger for durable reconciliation across provider restarts.
